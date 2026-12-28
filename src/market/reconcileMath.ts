@@ -6,6 +6,14 @@ export interface HedgeEvent {
   priceUsd: number;
 }
 
+/** triggered_by values written by protection, as opposed to "manual:...". */
+export const PROTECTION_OPENS = new Set(["approved", "auto"]);
+
+/** Which open hedge a buy-back closes: the oldest that protection opened, then the oldest opened by hand. The same order as `protectionShortShares`. */
+export function nextToClose(opens: { triggeredBy?: string | null }[]): number {
+  return Math.max(0, opens.findIndex((o) => PROTECTION_OPENS.has(o.triggeredBy ?? "")));
+}
+
 /**
  * Mark-to-price P&L of a sequence of short-hedge trades: "open" short-sells
  * `usdAmount` of the xStock at `priceUsd`, "unwind" buys `usdAmount` back.
@@ -33,7 +41,7 @@ export function hedgePnlAt(events: HedgeEvent[], markPrice: number): { pnlUsd: n
  * earlier session counts from this close, like the shares it covers. One opened in the session that led up to
  * the close, or after it, counts from its own price. `events` are oldest first and end at the reopening.
  */
-export function closedHoursPnl<E extends HedgeEvent & { ts: number }>(
+export function closedHoursPnl<E extends HedgeEvent & { ts: number; triggeredBy?: string | null }>(
   events: E[],
   at: { sessionStartTs: number; closeTs: number; closePrice: number; openPrice: number }
 ): { pnlUsd: number; hedges: E[] } {
@@ -52,12 +60,13 @@ export function closedHoursPnl<E extends HedgeEvent & { ts: number }>(
       continue;
     }
     while (shares > 1e-9 && lots.length > 0) {
-      const lot = lots[0]!;
+      const next = nextToClose(lots.map((l) => l.event));
+      const lot = lots[next]!;
       const part = Math.min(shares, lot.shares);
       if (event.ts > at.closeTs) count(lot, part, event.priceUsd);
       shares -= part;
       lot.shares -= part;
-      if (lot.shares <= 1e-9) lots.shift();
+      if (lot.shares <= 1e-9) lots.splice(next, 1);
     }
   }
   for (const lot of lots) count(lot, lot.shares, at.openPrice);

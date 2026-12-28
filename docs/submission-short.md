@@ -1,5 +1,8 @@
 ## The problem
 
+> **Correction, 29 Dec 2026:** the price test results here are wrong, and too low. The test read prices from about half an
+> hour after the open instead of before it. The corrected results are in the [README](../README.md#does-the-tape-actually-predict-the-open).
+
 Your broker is open 32 hours a week. For the other 135 — nights, weekends, holidays — your positions are frozen while the news keeps coming. Monday's open has already priced it in. That jump is the **gap**, and retail has no tool for it: futures are institution-sized, weekend puts cost a full weekend of time value, and extended hours don't cover weekends at all.
 
 ## The insight

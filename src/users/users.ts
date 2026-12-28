@@ -170,6 +170,11 @@ export function endSession(token: string): void {
   getDb().prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(hash(token));
 }
 
+/** Signs the account out everywhere but here. */
+export function endOtherSessions(userId: number, keep: string): void {
+  getDb().prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`).run(userId, hash(keep));
+}
+
 /* ---------- one-time codes ---------- */
 
 type CodeKind = "invite" | "reset" | "recovery" | "telegram";

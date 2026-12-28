@@ -111,3 +111,16 @@ describe("closedHoursPnl", () => {
     expect(closedHoursPnl([e(190, "open", 1000, 100), e(250, "unwind", 950, 95)], at).pnlUsd).toBeCloseTo(50);
   });
 });
+
+describe("closedHoursPnl with hedges by hand and by protection", () => {
+  it("closes what protection opened first, like the trade history", () => {
+    const events = [
+      { ts: 1, side: "open" as const, usdAmount: 100, priceUsd: 100, triggeredBy: "manual:web" },
+      { ts: 2, side: "open" as const, usdAmount: 200, priceUsd: 200, triggeredBy: "auto" },
+      { ts: 30, side: "unwind" as const, usdAmount: 150, priceUsd: 150, triggeredBy: "auto:reopen" },
+    ];
+    const { pnlUsd, hedges } = closedHoursPnl(events, { sessionStartTs: 0, closeTs: 10, closePrice: 200, openPrice: 150 });
+    expect(pnlUsd).toBeCloseTo(50 - 50);
+    expect(hedges.map((h) => h.triggeredBy)).toEqual(["auto", "manual:web"]);
+  });
+});

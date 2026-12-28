@@ -147,6 +147,15 @@ describe("limits", () => {
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(3);
   });
 
+  it("never close more than is open, so the next hedge still counts", async () => {
+    const app = await boot("mainnet-dry-run");
+    await app.expectRefused(app.hedge("unwind", 90), /no open .* hedge to close/);
+    await app.expectRefused(app.hedge("unwind", "all"), /no open .* hedge to close/);
+    await app.hedge("open", 50);
+    expect(await app.hedge("unwind", 90)).toMatchObject({ usdAmount: 50 });
+    await app.expectRefused(app.hedge("unwind", "all"), /no open/);
+  });
+
   it("keep the wait between hedges when they overlap", async () => {
     s.settings.minSecondsBetweenHedges = 60;
     const app = await boot("mainnet-dry-run");

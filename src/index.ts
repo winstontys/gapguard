@@ -1,6 +1,6 @@
 import { appUrl, config, isLiveMode, signInRequired } from "./config.js";
 import { notifyUser } from "./alerts.js";
-import { startBackups } from "./backup.js";
+import { runQueuedRestore, startBackups } from "./backup.js";
 import { holdInstanceLock } from "./instanceLock.js";
 import { logger } from "./logger.js";
 import { SettingsStore } from "./settings.js";
@@ -16,7 +16,7 @@ import { assertSecretsReadable } from "./users/secrets.js";
 import { forEachUser, hasPassword } from "./users/users.js";
 import { startBrokerageSync } from "./brokerage/sync.js";
 import { pauseNotices } from "./ops/awake.js";
-import { startHealthAlerts } from "./ops/health.js";
+import { health, startHealthAlerts } from "./ops/health.js";
 import { watchedSince } from "./ops/watched.js";
 import { getMarketState, formatCountdown } from "./market/clock.js";
 
@@ -32,6 +32,7 @@ async function main() {
   // Everything this app writes is private to the account running it.
   process.umask(0o077);
   holdInstanceLock();
+  runQueuedRestore();
   // Creates or upgrades the tables.
   getDb();
   if (signInRequired) {
@@ -49,6 +50,14 @@ async function main() {
     (text) => runAsUser(OWNER_ID, () => notify(text)),
     () => forEachUser("pause notice", (userId) => pauseNotices.tell(userId, watchedSince(), notify))
   );
+  // Not every host restarts an app that has stopped working, but they all restart one that has ended.
+  if (config.HOSTED) {
+    setInterval(() => {
+      if (!health.stalled()) return;
+      logger.fatal("the regular checks have stopped, ending so that the host starts Afterbell again");
+      process.exit(1);
+    }, 60_000).unref();
+  }
   const protection = protectionPerUser(settingsStore);
   // Recovery signs transactions, so it waits until this process holds the dashboard port. A second copy
   // started by accident fails on the port instead of acting on the first copy's running hedge. The same

@@ -9,8 +9,10 @@ import { logger } from "../logger.js";
 import { health } from "../ops/health.js";
 import { closedSession, type ClosedSession } from "../market/clock.js";
 import { getGapReading, getPriceReading, type GapReading, type PriceReading } from "../market/gap.js";
+import { markNoticed, wasNoticed } from "../market/notices.js";
+import { buildTrades } from "../web/trades.js";
 import { resolveUnderlying } from "../xstocks/underlying.js";
-import { getRollingHedgeUsd, listHedgedTickers, listHedgeFillsBetween, listHoldings } from "../portfolio/db.js";
+import { getRollingHedgeUsd, listHedgedTickers, listHedgeFillsBetween, listHoldings, listLedger } from "../portfolio/db.js";
 import { askedNow, type AskedAt, type Settings, type SettingsStore } from "../settings.js";
 import { currentUserId } from "../users/context.js";
 import { forEachUser } from "../users/users.js";
@@ -66,6 +68,8 @@ const RETRY_CLOSE_WITHIN_MS = 10 * 60_000;
 const REPEAT_REFUSED_MS = 6 * 60 * 60_000;
 /** Checks in a row without a price before the user hears that a hedge can't close. One or two are usually a hiccup. */
 const UNREADABLE_CHECKS = 5;
+/** Noted per closed session once automatic mode has looked in the time in which hedges open, so a restart later on knows. */
+const WATCHED = "watched";
 
 /** A request that can't be carried out, with a message meant for the user. */
 export class ProtectionError extends Error {}
@@ -76,6 +80,15 @@ export interface Scheduled {
   ticker: string;
   usdAmount: number;
   opensAt: number;
+}
+
+/** What the hedges closed by the latest buy-back made or lost, to set against the shares they covered. */
+function resultOfLastClose(xstockTicker: string): string {
+  const closed = buildTrades(listLedger(), () => null).filter((t) => t.status === "closed" && t.xstockTicker === xstockTicker);
+  const last = Math.max(...closed.map((t) => t.closedTs ?? 0));
+  if (closed.length === 0) return "";
+  const pnl = closed.filter((t) => t.closedTs === last).reduce((sum, t) => sum + (t.pnlUsd ?? 0), 0);
+  return ` The hedge itself ${pnl < 0 ? "lost" : "made"} ${usd(Math.abs(pnl))} before costs.`;
 }
 
 export interface ProtectionDeps {
@@ -168,16 +181,22 @@ export class Protection {
       await this.resend(now);
       await this.expire((p) => p.sessionEnd <= now);
       const settings = this.settingsStore.get();
-      if (settings.paused) return;
+      const session = this.deps.session(now);
+      const tooLate = now >= session.closeAt + OPEN_AFTER_CLOSE_MS;
+      if (settings.paused) {
+        if (tooLate) await this.expire((p) => p.sessionEnd === session.reopenAt, "Hedging was stopped.");
+        return this.tellLeftOpen(now);
+      }
 
       await this.closeDue(now);
       this.dropClosed();
 
-      const session = this.deps.session(now);
       const wanted = byDollarsAtRisk(await this.look(session));
       if (settings.protectionMode === "off") return;
       if (this.missed.for !== session.reopenAt) this.missed = { for: session.reopenAt, why: new Map() };
-      if (now >= session.closeAt + OPEN_AFTER_CLOSE_MS) {
+      const automatic = settings.protectionMode === "auto" && this.canActAlone();
+      if (tooLate) {
+        if (automatic) this.findUnwatched(wanted, session, settings);
         await this.tellMissed();
         return this.expire((p) => p.sessionEnd === session.reopenAt);
       }
@@ -190,12 +209,44 @@ export class Protection {
         }
       }
       this.withdrawSold();
-      if (settings.protectionMode !== "auto" || !this.canActAlone() || now < session.closeAt - OPEN_BEFORE_CLOSE_MS) return;
+      if (!automatic || now < session.closeAt - OPEN_BEFORE_CLOSE_MS) return;
+      markNoticed(session.reopenAt, WATCHED);
       for (const p of this.positions()) {
+        if (this.shortShares(p.xstockTicker) > 0) continue;
         const decided = findSessionProposal(p.xstockTicker, session.reopenAt);
         if (this.unjudged.has(p.ticker) && (!decided || decided.status === "pending")) this.missed.why.set(p.ticker, "Its price or tonight's risk couldn't be read.");
       }
     });
+  }
+
+  private shortShares(xstockTicker: string): number {
+    return protectionShortShares(listHedgeFillsBetween(xstockTicker, 0, this.deps.now() + 1)).total;
+  }
+
+  /** Afterbell was off or stopped for all of the time in which hedges open, so what it would have hedged has none. */
+  private findUnwatched(wanted: Candidate[], session: ClosedSession, settings: Settings): void {
+    if (wasNoticed(session.reopenAt, WATCHED)) return;
+    markNoticed(session.reopenAt, WATCHED);
+    const heldAtClose = new Set(listHoldings().filter((h) => h.addedTs < session.closeAt).map((h) => h.xstockTicker));
+    for (const candidate of wanted) {
+      const { ticker, xstockTicker } = candidate.position;
+      if (!heldAtClose.has(xstockTicker) || findSessionProposal(xstockTicker, session.reopenAt)) continue;
+      const plan = this.plan(candidate, session, settings, false);
+      if (plan.kind === "hedge" || plan.limit) this.missed.why.set(ticker, "Afterbell was off or stopped around the close.");
+    }
+  }
+
+  /** Stop also keeps hedges open past the reopening, where they no longer protect anything. Said once per reopening. */
+  private async tellLeftOpen(now: number): Promise<void> {
+    for (const xstockTicker of listHedgedTickers()) {
+      const reopenedAt = lastSessionEnd(xstockTicker) ?? 0;
+      const { protection } = protectionShortShares(listHedgeFillsBetween(xstockTicker, 0, now + 1));
+      const notice = `stopped:${xstockTicker}`;
+      if (protection === 0 || reopenedAt === 0 || reopenedAt > now || wasNoticed(reopenedAt, notice)) continue;
+      const ticker = resolveUnderlying(xstockTicker) ?? xstockTicker;
+      markNoticed(reopenedAt, notice);
+      await this.tell(notice, `*The ${ticker} hedge is still open*\nThe market has reopened, but you stopped hedging, so Afterbell won't close it. Until you close it or resume, it loses money whenever ${ticker} rises.`, xstockTicker);
+    }
   }
 
   /** Once it is too late to open a hedge: in automatic mode nobody was asked, so nobody would know that one is missing. */
@@ -238,6 +289,9 @@ export class Protection {
     }
     this.settingsStore.update({ protectionMode: mode, ...changes });
     logger.warn({ mode, ...changes }, "protection permission changed");
+    // Someone who turns it on overnight wasn't let down at the close.
+    const session = this.deps.session(this.deps.now());
+    if (mode === "auto" && this.deps.now() >= session.closeAt + OPEN_AFTER_CLOSE_MS) markNoticed(session.reopenAt, WATCHED);
     if (mode === "off") for (const p of this.undecidedOpens()) moveProposal(p.id, p.status, "withdrawn", this.deps.now());
   }
 
@@ -410,8 +464,8 @@ export class Protection {
       livePrice: gap.livePrice,
       refClose: gap.referenceClose,
       gapPct: gap.gapPct,
-      // Never raised once shown, so a yes can't end up covering more than the user read.
-      usdAmount: Math.min(plan.usdAmount, existing?.usdAmount ?? Infinity),
+      // Never raised once shown, so a yes can't end up covering more than the user read. In automatic mode nobody has to.
+      usdAmount: auto && !plan.needsPerson ? plan.usdAmount : Math.min(plan.usdAmount, existing?.usdAmount ?? Infinity),
       costUsd: plan.costUsd,
       reason: plan.needsPerson && !auto ? `${plan.reason} ${plan.needsPerson}` : plan.reason,
       blockedReason: auto ? plan.needsPerson : null,
@@ -433,7 +487,8 @@ export class Protection {
     try {
       const outcome = await this.run(id, by);
       await this.deps.notify(
-        `*${outcome.live ? "" : "Simulated: "}hedged ${ticker}${by === "auto" ? " automatically" : ", as you agreed"}*\nShorted ${usd(outcome.usdAmount)} at ${usd(outcome.priceUsd)}. It closes when the market reopens.`
+        `*${outcome.live ? "" : "Simulated: "}hedged ${ticker}${by === "auto" ? " automatically" : ", as you agreed"}*\nShorted ${usd(outcome.usdAmount)} at ${usd(outcome.priceUsd)}. It closes when the market reopens.` +
+          (outcome.heldDownBy ? `\nThat is less than you wanted hedged, because of your ${outcome.heldDownBy}.` : "")
       );
     } catch (err) {
       // Stays waiting with the reason shown, and is tried again on the next check.
@@ -447,14 +502,14 @@ export class Protection {
   }
 
   /** Drops hedges it is too late to open, because what they were for may already have happened. Someone who said yes is told. */
-  private async expire(isLate: (p: Proposal) => boolean): Promise<void> {
+  private async expire(isLate: (p: Proposal) => boolean, why?: string): Promise<void> {
     for (const p of this.undecidedOpens().filter(isLate)) {
       if (!moveProposal(p.id, p.status, "expired", this.deps.now())) continue;
-      if (p.status === "approved" && !this.toldSpent.has(p.id)) await this.tell(`unopened:${p.id}`, `*The ${p.ticker} hedge didn't open*\n${escapeMd(p.blockedReason ?? "Afterbell couldn't open it in the two hours after the close.")}`);
+      if (p.status === "approved" && !this.toldSpent.has(p.id)) await this.tell(`unopened:${p.id}`, `*The ${p.ticker} hedge didn't open*\n${escapeMd(why ?? p.blockedReason ?? "Afterbell couldn't open it in the two hours after the close.")}`);
     }
   }
 
-  private async run(id: number, by: "user" | "auto"): Promise<HedgeOutcome> {
+  private async run(id: number, by: "user" | "auto"): Promise<HedgeOutcome & { heldDownBy: string | null }> {
     if (!this.deps.available) throw new ProtectionError("Automatic protection only works in simulation for now.");
     const proposal = this.requireUndecided(id, true);
     const settings = this.settingsStore.get();
@@ -492,7 +547,7 @@ export class Protection {
       const amount = Math.min(plan.usdAmount, proposal.usdAmount);
       const outcome = await this.deps.execute("open", proposal.xstockTicker, amount, () => this.settingsStore.get(), by === "user" ? "approved" : "auto");
       moveProposal(id, "executing", "executed", this.deps.now(), by);
-      return outcome;
+      return { ...outcome, heldDownBy: plan.heldDownBy };
     } catch (err) {
       const reason = sentence(err instanceof Error ? err.message : String(err));
       setBlockedReason(id, reason);
@@ -578,7 +633,7 @@ export class Protection {
         this.drop(`refused:${xstockTicker}`);
         await this.tell(
           `closed:${xstockTicker}`,
-          `*${outcome.live ? "" : "Simulated: "}closed ${outcome.rest ? "part of " : ""}the ${underlyingTicker} hedge*\nThe market has reopened. Bought back ${usd(outcome.usdAmount)} at ${usd(outcome.priceUsd)}.` +
+          `*${outcome.live ? "" : "Simulated: "}closed ${outcome.rest ? "part of " : ""}the ${underlyingTicker} hedge*\nThe market has reopened. Bought back ${usd(outcome.usdAmount)} at ${usd(outcome.priceUsd)}.${resultOfLastClose(xstockTicker)}` +
             (outcome.rest ? `\n${escapeMd(outcome.rest)}.` : ""),
           outcome.rest ? xstockTicker : undefined
         );

@@ -1,5 +1,6 @@
 import { getTrackedPrice } from "../market/gap.js";
 import { listLedger, type LedgerRow } from "../portfolio/db.js";
+import { nextToClose } from "../market/reconcileMath.js";
 import { logger } from "../logger.js";
 import { resolveTicker } from "../xstocks/resolver.js";
 import { resolveUnderlying } from "../xstocks/underlying.js";
@@ -69,7 +70,7 @@ const outcome = (shares: number, openPrice: number, price: number) => ({
   movePct: ((price - openPrice) / openPrice) * 100,
 });
 
-/** Pairs each buy-back with the oldest hedge still open on that stock. `rows` oldest first; newest trade first in the result. */
+/** Pairs each buy-back with a hedge still open on that stock, in the order of `nextToClose`. `rows` oldest first; newest trade first in the result. */
 export function buildTrades(rows: LedgerRow[], priceNow: (xstockTicker: string) => number | null): Trade[] {
   const lots = new Map<string, Lot[]>();
   const trades: Trade[] = [];
@@ -90,7 +91,8 @@ export function buildTrades(rows: LedgerRow[], priceNow: (xstockTicker: string) 
     }
     let left = row.usdAmount / row.priceUsd;
     while (left > 1e-9 && open.length > 0) {
-      const lot = open[0]!;
+      const next = nextToClose(open.map((l) => l.row));
+      const lot = open[next]!;
       let shares = Math.min(left, lot.shares);
       left -= shares;
       if ((lot.shares - shares) * row.priceUsd < DUST_USD) shares = lot.shares;
@@ -98,7 +100,7 @@ export function buildTrades(rows: LedgerRow[], priceNow: (xstockTicker: string) 
         trade(lot.row, shares, { status: "closed", closedTs: row.ts, closedBy: row.triggeredBy, closeTx: row.txSignature, ...outcome(shares, lot.row.priceUsd, row.priceUsd) })
       );
       lot.shares -= shares;
-      if (lot.shares <= 1e-9) open.shift();
+      if (lot.shares <= 1e-9) open.splice(next, 1);
     }
   }
 

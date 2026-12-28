@@ -7,6 +7,7 @@ const HEADERS = { Accept: "application/json;version=20230302" };
 const MAX_PAGES = 6; // 1000 hourly candles per page, so up to ~8 months
 // The free tier allows roughly 30 requests a minute and answers 429 past that, so requests are
 // serialized and spaced rather than burst - a backtest would otherwise trip it immediately.
+const HOUR_MS = 3_600_000;
 const MIN_REQUEST_INTERVAL_MS = 2200;
 const MAX_RETRIES = 4;
 
@@ -87,7 +88,7 @@ export async function getHourlyPrices(mint: string, fromTs: number, toTs: number
     const oldest = tape.candles.at(-1)?.ts;
     if (oldest !== undefined && oldest <= fromTs) break;
 
-    const before = oldest === undefined ? "" : `&before_timestamp=${Math.floor(oldest / 1000)}`;
+    const before = oldest === undefined ? "" : `&before_timestamp=${Math.floor((oldest - HOUR_MS) / 1000)}`;
     const body = await fetchJson(
       `${GECKOTERMINAL}/networks/solana/pools/${tape.poolAddress}/ohlcv/hour?aggregate=1&limit=1000&currency=usd${before}`
     );
@@ -99,7 +100,8 @@ export async function getHourlyPrices(mint: string, fromTs: number, toTs: number
       const ts = candle[0];
       const close = candle[4];
       if (ts === undefined || close === undefined) continue;
-      tape.candles.push({ ts: ts * 1000, price: close });
+      // Candles carry the time their hour starts, and `close` is the price when it ends.
+      tape.candles.push({ ts: ts * 1000 + HOUR_MS, price: close });
     }
   }
 

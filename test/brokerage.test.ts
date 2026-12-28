@@ -52,6 +52,18 @@ describe("SnapTrade client", () => {
     expect(JSON.stringify([url, init])).not.toContain("SECRET");
   });
 
+  it("spaces its requests, and waits once when SnapTrade says there were too many", async () => {
+    const waits: number[] = [];
+    const replies = [new Response("{}", { status: 429, headers: { "retry-after": "7" } }), new Response("[]")];
+    const fetchFn = vi.fn(async () => replies.shift() ?? new Response("[]"));
+    const client = createSnapTradeClient({ clientId: "C", consumerKey: "S", baseUrl: "https://api.snaptrade.com", fetchFn, sleep: async (ms) => void waits.push(ms) });
+    expect(await client.listConnections()).toEqual([]);
+    expect(waits).toContain(7000);
+    waits.length = 0;
+    await Promise.all([1, 2, 3].map(() => client.listConnections()));
+    expect(Math.max(...waits)).toBeGreaterThan(500);
+  });
+
   it("always asks for a read-only connection", async () => {
     const { client, fetchFn } = make({ redirectURI: "https://app.snaptrade.com/x" });
     await client.createConnectLink();
@@ -158,6 +170,22 @@ describe("syncing accounts", () => {
     expect(listHoldings().find((h) => h.ticker === "AAPL")!.id).toBe(firstId);
     expect(listBrokerAccounts()[0]!.uncovered).toEqual([]);
 
+  });
+
+  it("keeps the last known count when the broker sends a stock without one", async () => {
+    await syncSnapTrade(client);
+    accounts[0]!.positions = [pos("AAPL", null), pos("TSLA", "1")];
+    await syncSnapTrade(client);
+    expect(held()).toEqual([["AAPL", 10, "Fidelity ****1"], ["TSLA", 1, "Fidelity ****1"]]);
+    expect(listBrokerAccounts()).toMatchObject([{ status: "error", message: expect.stringContaining("how many AAPL shares") }]);
+    // Part of a count is no count.
+    accounts[0]!.positions = [pos("AAPL", null), pos("AAPL", "3"), pos("TSLA", "1")];
+    await syncSnapTrade(client);
+    expect(held()[0]).toEqual(["AAPL", 10, "Fidelity ****1"]);
+    accounts[0]!.positions = [pos("TSLA", "1")];
+    await syncSnapTrade(client);
+    expect(held()).toEqual([["TSLA", 1, "Fidelity ****1"]]);
+    expect(listBrokerAccounts()).toMatchObject([{ status: "ok", message: null }]);
   });
 
   it("keeps holdings when an account suddenly reports none, until a newer report confirms it", async () => {

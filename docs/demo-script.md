@@ -1,5 +1,8 @@
 # Gap Guard — demo video script
 
+> **Correction, 29 Dec 2026:** the price test results here are wrong, and too low. The test read prices from about half an
+> hour after the open instead of before it. The corrected results are in the [README](../README.md#does-the-tape-actually-predict-the-open).
+
 Target length **2:45–3:00**. Four beats: the problem, the product, the proof, the honesty.
 
 Judges watch a lot of these. The two things that separate this one are (1) a measured number for

@@ -47,4 +47,8 @@ describe("buildTrades", () => {
     expect(totals(trades, false).closed).toBe(0);
     expect(trades.find((t) => !t.simulated)!.status).toBe("open");
   });
+  it("closes what protection opened before a hedge opened by hand, even an older one", () => {
+    const trades = buildTrades([row(1, "open", 400, 400, { triggeredBy: "manual:web" }), row(2, "open", 440, 440), row(3, "unwind", 440, 440, { triggeredBy: "auto:reopen" })], () => 440);
+    expect(trades.map((t) => [t.status, t.openedBy, t.pnlUsd])).toEqual([["closed", "auto", 0], ["open", "manual:web", -40]]);
+  });
 });

@@ -20,6 +20,8 @@ export interface UncoveredPosition {
   reason: string;
 }
 
+export const NO_COUNT = "The broker didn't report a share count";
+
 const SHARE_KINDS = new Set(["stock", "etf"]);
 
 /**
@@ -33,6 +35,8 @@ export function classifyPositions(
 ): { covered: CoveredPosition[]; uncovered: UncoveredPosition[] } {
   const totals = new Map<string, { xstockTicker: string; shares: number; description: string | null }>();
   const uncovered: UncoveredPosition[] = [];
+  /** Part of these is unknown, so what is known of them would be too few shares. */
+  const uncounted = new Set<string>();
 
   for (const position of positions) {
     const { kind, currency } = position.instrument;
@@ -61,7 +65,8 @@ export function classifyPositions(
       continue;
     }
     if (units === null) {
-      skip("The broker didn't report a share count");
+      skip(NO_COUNT);
+      uncounted.add(symbol);
       continue;
     }
     const total = totals.get(symbol) ?? { xstockTicker, shares: 0, description };
@@ -71,6 +76,7 @@ export function classifyPositions(
 
   const covered: CoveredPosition[] = [];
   for (const [ticker, { xstockTicker, shares, description }] of totals) {
+    if (uncounted.has(ticker)) continue;
     if (shares > 0) covered.push({ ticker, xstockTicker, shares });
     else if (shares < 0) uncovered.push({ symbol: ticker, description, units: shares, reason: "Short position" });
   }

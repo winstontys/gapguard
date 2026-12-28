@@ -94,7 +94,13 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     chunks.push(chunk as Buffer);
   }
   if (chunks.length === 0) return {};
-  const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+  } catch {
+    // The original error quotes the text, which can be a password, and would end up in the log.
+    throw new RequestError("the request body isn't valid JSON", 400);
+  }
   if (body === null || typeof body !== "object") throw new RequestError("the request body must be a JSON object", 400);
   return body as Record<string, unknown>;
 }
@@ -105,7 +111,7 @@ function numberIn(value: unknown, min: number, max: number, what: string): numbe
 }
 
 function isRefusal(err: unknown): boolean {
-  return [RiskLimitError, ProtectionError, InvalidSettingError, AccountError, HoldingError, WalletAddressError, SyntaxError].some((type) => err instanceof type);
+  return [RiskLimitError, ProtectionError, InvalidSettingError, AccountError, HoldingError, WalletAddressError].some((type) => err instanceof type);
 }
 
 function header(req: IncomingMessage, name: string): string | undefined {
@@ -367,7 +373,7 @@ async function handleApi(
 
   if (url.pathname === "/api/hedge" || url.pathname === "/api/unwind") {
     const side = url.pathname === "/api/hedge" ? "open" : "unwind";
-    const ticker = String(body.ticker ?? "").toUpperCase();
+    const ticker = (typeof body.ticker === "string" ? body.ticker.trim() : "").toUpperCase();
     const amount = body.amount === "all" ? "all" : Number(body.amount);
     if (!ticker || (amount !== "all" && (!Number.isFinite(amount) || amount <= 0))) {
       throw new RequestError("ticker and a positive amount (or 'all' to unwind) are required", 400);
@@ -377,11 +383,11 @@ async function handleApi(
   }
 
   if (url.pathname === "/api/holdings") {
-    const ticker = String(body.ticker ?? "").toUpperCase();
+    const ticker = (typeof body.ticker === "string" ? body.ticker.trim() : "").toUpperCase();
     const shares = Number(body.shares);
     if (!Number.isFinite(shares) || shares <= 0) throw new RequestError("shares must be a positive number", 400);
     const xstockTicker = resolveXStockFor(ticker);
-    if (!xstockTicker) throw new RequestError(`no verified xStock mapping for ${ticker}`, 400);
+    if (!xstockTicker) throw new RequestError(`Afterbell can't watch ${ticker.slice(0, 12) || "that"} yet. It covers ${listSupportedUnderlyingTickers().join(", ")}.`, 400);
     return { id: addHolding(ticker, xstockTicker, shares) };
   }
 

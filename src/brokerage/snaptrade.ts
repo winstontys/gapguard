@@ -84,6 +84,20 @@ interface SnapTradeKey {
   consumerKey: string;
   baseUrl: string;
   fetchFn?: typeof fetch;
+  /** Replaced in tests, which don't have to wait. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** SnapTrade allows 250 requests a minute for the whole key, however many people use it. */
+const REQUEST_EVERY_MS = 300;
+const MAX_RETRY_WAIT_MS = 15_000;
+let nextRequestAt = 0;
+
+async function waitForTurn(sleep: (ms: number) => Promise<void>): Promise<void> {
+  const now = Date.now();
+  const at = Math.max(now, nextRequestAt);
+  nextRequestAt = at + REQUEST_EVERY_MS;
+  if (at > now) await sleep(at - now);
 }
 
 function describeFailure(status: number): string {
@@ -98,17 +112,18 @@ type Request = <T>(method: "GET" | "POST" | "DELETE", path: string, schema: z.Zo
 /** `params` go into the signed query string of every request. */
 function requester(options: SnapTradeKey, params: Record<string, string>): Request {
   const fetchFn = options.fetchFn ?? fetch;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
-  return async function request<T>(method: "GET" | "POST" | "DELETE", path: string, schema: z.ZodType<T>, body: object | null = null): Promise<T> {
+  async function send(method: "GET" | "POST" | "DELETE", path: string, body: object | null): Promise<Response> {
+    await waitForTurn(sleep);
     const query = new URLSearchParams({
       clientId: options.clientId,
       timestamp: String(Math.floor(Date.now() / 1000)),
       ...params,
     }).toString();
 
-    let res: Response;
     try {
-      res = await fetchFn(`${options.baseUrl}${path}?${query}`, {
+      return await fetchFn(`${options.baseUrl}${path}?${query}`, {
         method,
         headers: {
           Signature: signRequest(path, query, body, options.consumerKey),
@@ -121,6 +136,15 @@ function requester(options: SnapTradeKey, params: Record<string, string>): Reque
     } catch {
       // The original error can carry the request URL, so it isn't passed on.
       throw new SnapTradeError("Couldn't reach SnapTrade.", null);
+    }
+  }
+
+  return async function request<T>(method: "GET" | "POST" | "DELETE", path: string, schema: z.ZodType<T>, body: object | null = null): Promise<T> {
+    let res = await send(method, path, body);
+    if (res.status === 429 && method === "GET") {
+      const seconds = Number(res.headers.get("retry-after"));
+      await sleep(Math.min(MAX_RETRY_WAIT_MS, seconds > 0 ? seconds * 1000 : 5_000));
+      res = await send(method, path, body);
     }
     if (!res.ok) throw new SnapTradeError(describeFailure(res.status), res.status);
 

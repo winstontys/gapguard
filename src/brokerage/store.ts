@@ -1,6 +1,6 @@
 import { getDb } from "../portfolio/db.js";
 import { currentUserId } from "../users/context.js";
-import type { CoveredPosition, UncoveredPosition } from "./classify.js";
+import { NO_COUNT, type CoveredPosition, UncoveredPosition } from "./classify.js";
 
 /** Which connection an account came through. */
 export type BrokerSource = "snaptrade" | "moomoo";
@@ -170,6 +170,11 @@ export function saveAccounts(
             u.id
           );
         }
+      }
+      // Not sold: the broker lists them, but without a number. The last known count is better than none.
+      const kept = u.positions.uncovered.filter((p) => p.reason === NO_COUNT && current.delete(p.symbol)).map((p) => p.symbol);
+      if (kept.length > 0 && u.status === "ok") {
+        db.prepare(`UPDATE brokerage_accounts SET status = 'error', message = ? WHERE user_id = ? AND id = ?`).run(`The broker didn't say how many ${kept.join(" and ")} shares you have, so the last known number is used.`, userId, u.id);
       }
       for (const soldId of current.values()) db.prepare(`UPDATE holdings SET removed_ts = ? WHERE id = ?`).run(now, soldId);
     }

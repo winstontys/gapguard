@@ -32,3 +32,31 @@ jobs:
       - run: npm run build
       - run: npm run test:unit
       - run: npm run test:e2e
+
+  # The full tests rely on Unix file permissions and signals. This checks what a Windows user does first: install and start.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - name: Start it as the README says, and add a stock
+        shell: pwsh
+        run: |
+          cp .env.example .env
+          $app = Start-Process npm.cmd -ArgumentList "run","dev" -PassThru -NoNewWindow
+          $up = $false
+          foreach ($i in 1..60) {
+            try { if ((Invoke-WebRequest http://127.0.0.1:8788/livez -TimeoutSec 5).StatusCode -eq 200) { $up = $true; break } } catch {}
+            Start-Sleep 2
+          }
+          if (-not $up) { throw "the dashboard didn't start" }
+          $body = @{ ticker = "TSLA"; shares = 1 } | ConvertTo-Json
+          Invoke-RestMethod http://127.0.0.1:8788/api/holdings -Method Post -Body $body -ContentType "application/json" -Headers @{ "X-Gap-Guard" = "1" }
+          npm.cmd run admin -- backup
+          if ($LASTEXITCODE -ne 0) { throw "the backup failed" }
+          taskkill /PID $app.Id /T /F

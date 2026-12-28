@@ -14,6 +14,8 @@ npm run build
 NODE_ENV=production npm start
 ```
 
+On Windows PowerShell the last line is two: `$env:NODE_ENV="production"`, then `npm start`.
+
 `npm run dev` runs the same app from source with readable logs. Only one copy can run per port and database: a second
 one stops with "the dashboard can't start".
 

@@ -17,6 +17,23 @@ export function escapeMd(text: string): string {
   return text.replace(/[_*`[]/g, "\\$&");
 }
 
+/** Telegram refuses anything over 4,096 characters. */
+const MAX_MESSAGE = 4_000;
+
+/** Cuts a long message between paragraphs, else between lines, so no bold text is cut in half. */
+export function splitMessage(text: string, max = MAX_MESSAGE): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const head = rest.slice(0, max + 1);
+    const at = [head.lastIndexOf("\n\n"), head.lastIndexOf("\n")].find((i) => i > 0) ?? max;
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at).replace(/^\n+/, "");
+  }
+  if (rest || parts.length === 0) parts.push(rest);
+  return parts;
+}
+
 const nyTime = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
   weekday: "short",
@@ -28,7 +45,7 @@ export function formatReconciliation(r: Reconciliation): string {
   const lines = [
     `*${r.underlyingTicker}* — ${r.closeDate} close → ${r.reopenDate} open`,
     `Closed ${usd(r.priorClose)}, opened ${usd(r.realOpen)} (${pct(r.actualGapPct)})`,
-    `Your ${r.shares} sh moved ${signedUsd(r.exposureChangeUsd)} while your broker was closed`,
+    r.shares > 0 ? `Your ${r.shares} sh moved ${signedUsd(r.exposureChangeUsd)} while your broker was closed` : "You no longer have shares of it here",
     r.predictedGapPct === null || r.predictionErrorPp === null
       ? `No ${r.xstockTicker} prices for that window`
       : `${r.xstockTicker} moved ${pct(r.predictedGapPct)} while closed${r.pricesBackfilled ? " (backfilled)" : ""} — off by ${Math.abs(

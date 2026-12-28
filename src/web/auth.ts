@@ -14,6 +14,7 @@ import {
   checkLogin,
   confirmSession,
   deleteUser,
+  endOtherSessions,
   endSession,
   findUserByEmail,
   getUser,
@@ -37,6 +38,8 @@ const MINUTE = 60_000;
 const CONFIRMED_FOR_MS = 15 * MINUTE;
 
 const perAddress = new RateLimit(30, 15 * MINUTE);
+/** One customer can hold many IPv6 blocks side by side. Looser, because neighbours share it. */
+const perNetwork = new RateLimit(150, 15 * MINUTE);
 const perAddressAndEmail = new RateLimit(8, 15 * MINUTE);
 // Higher, because anyone can use this one up on somebody else's behalf.
 const perEmail = new RateLimit(50, 60 * MINUTE);
@@ -104,6 +107,11 @@ export function visitorOf(address: string): string {
   return `${[...groups, ...after].slice(0, 4).join(":")}::/64`;
 }
 
+const mayTry = (visitor: string) => {
+  const network = visitor.endsWith("::/64") ? `${visitor.split(":").slice(0, 3).join(":")}::/48` : null;
+  return perAddress.allow(visitor) && (network === null || perNetwork.allow(network));
+};
+
 const tooMany = () => new RequestError("Too many tries. Wait a few minutes and try again.", 429);
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 
@@ -127,7 +135,7 @@ export async function handleSignedOut(route: string, body: Body, req: IncomingMe
   if (route === "POST /api/auth/login") {
     const email = text(body.email).trim().toLowerCase();
     const both = `${visitor} ${email}`;
-    if (!perAddress.allow(visitor) || !perAddressAndEmail.allow(both)) throw tooMany();
+    if (!mayTry(visitor) || !perAddressAndEmail.allow(both)) throw tooMany();
     // Strangers can use up the limit on an email. A browser that signed in before has its own, so its owner still gets in.
     const device = knownDevice(req, email);
     if (!(device ? perDevice.allow(device) : perEmail.allow(email))) throw tooMany();
@@ -144,14 +152,14 @@ export async function handleSignedOut(route: string, body: Body, req: IncomingMe
   }
 
   if (route === "POST /api/auth/signup") {
-    if (!perAddress.allow(visitor)) throw tooMany();
+    if (!mayTry(visitor)) throw tooMany();
     const userId = await passwordsAtOnce.run(visitor, () => signUp({ email: body.email, password: body.password, invite: body.invite }));
     logger.info({ userId }, "account created");
     return begin(userId);
   }
 
   if (route === "POST /api/auth/reset") {
-    if (!perAddress.allow(visitor)) throw tooMany();
+    if (!mayTry(visitor)) throw tooMany();
     await passwordsAtOnce.run(visitor, () => resetPassword(body.code, body.password));
     return { reset: true };
   }
@@ -206,6 +214,8 @@ export async function handleAccount(route: string, body: Body, session: Session,
       if (hasTwoFactor(userId)) throw new AccountError("Two-factor sign-in is already on.");
       const recoveryCodes = finishTwoFactor(userId, text(body.code).replace(/\s/g, ""));
       if (!recoveryCodes) throw new AccountError("That code doesn't match. Check that your phone's clock is right and try the next one.");
+      // Whoever is signed in elsewhere never showed a code.
+      endOtherSessions(userId, token);
       logger.warn({ userId }, "two-factor turned on");
       return { recoveryCodes };
     }

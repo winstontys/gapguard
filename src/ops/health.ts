@@ -9,6 +9,7 @@ const PARTS = {
   protection: { name: "Automatic protection", effect: "No hedge is proposed, opened or closed until this is fixed." },
   prices: { name: "Live prices (Jupiter)", effect: "Drops aren't noticed and hedges can't open or close until this is fixed." },
   closes: { name: "Stock market prices (Yahoo Finance)", effect: "Drops can't be measured until this is fixed." },
+  database: { name: "Saving to the database", effect: "Prices, hedges and settings may not be saved. The disk may be full." },
   broker: { name: "Reading your brokerage account", effect: "The last known holdings are still used." },
   telegram: { name: "Telegram", effect: "Alerts only appear on the dashboard and in the log." },
 } as const;

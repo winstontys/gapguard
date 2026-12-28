@@ -20,11 +20,13 @@
   header .mark { margin-right: auto; } header button { white-space: nowrap; }
   nav { display: none; }
 
+  /* Follows the page down, or old prices further below would look current. */
+  #offline { position: sticky; top: 68px; z-index: 3; }
   .notice { color: var(--neg); font-weight: 500; } .notice .wrap { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; padding-block: 12px; background: #fbeeee; }
 
   /* Side: what is connected and what is allowed. Main: stocks, what is happening, and how it turned out. Hairlines separate them, as on the front page. */
   .shell { display: grid; grid-template-columns: 238px minmax(0, 1fr); }
-  aside { padding-right: 30px; border-right: 1px solid var(--rule-2); } aside h2 { font-size: 17px; }
+  aside { grid-area: 1 / 1; padding-right: 30px; border-right: 1px solid var(--rule-2); } aside h2 { font-size: 17px; }
   aside .panel { padding: 28px 0; border-top: 1px solid var(--rule-2); } aside .panel:first-child { border: 0; }
   .head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
   .conn { margin-top: 14px; } .conn > b, #guard > h2, #hedgesSection > h3, #activitySection > h3 { display: block; margin-bottom: 6px; font: 500 10.5px/1.6 var(--data); letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); }
@@ -34,7 +36,7 @@
   .link-row button { min-height: 30px; padding: 2px 10px; font-size: 13px; }
   .wide { width: 100%; margin-top: 14px; padding-inline: 8px; font-size: 14px; } #walletSlot button { width: 100%; }
 
-  .deck { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 352px); grid-template-rows: auto auto 1fr; align-items: stretch; min-width: 0; padding-left: 32px; }
+  .deck { grid-area: 1 / 2; display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 352px); grid-template-rows: auto auto 1fr; align-items: stretch; min-width: 0; padding-left: 32px; }
   #middle, #chart, #history, .deck.fresh #setup { grid-column: 1 / -1; } .deck > * { border-top: 1px solid var(--rule-2); padding: 28px 0; } #middle { border: 0; }
   #middle { order: 0; } #stocksSection { order: 1; padding-right: 32px; } #guard { order: 2; border-left: 1px solid var(--rule-2); padding-left: 28px; } #chart { order: 3; } #setup { order: 3; } #history { order: 4; }
   .deck.fresh #guard, .deck.fresh #stocksSection { display: none; }
@@ -62,7 +64,7 @@
   .steps li.done::before { content: "✓"; color: var(--pos); font-size: 16px; } .steps .actions { margin-top: 10px; }
 
   .right b, .result, dd, .trade .move, .trade .size, .stock .right > span, .plain .right > span { font-family: var(--data); font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
-  .trade { grid-template-columns: minmax(0, 1fr) 105px 90px 90px; } .trade .small { font-family: var(--text); }
+  .trade { grid-template-columns: minmax(0, 1fr) 105px minmax(90px, max-content) minmax(90px, max-content); } .trade .size, .trade .result, #historyTotal b { white-space: nowrap; } .trade .small { font-family: var(--text); }
   .tag { display: inline-block; margin-left: 8px; padding: 1px 6px; border: 1px solid var(--rule); font: 500 10px/1.5 var(--data); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); vertical-align: 1px; } .tag.real { background: var(--neg); border-color: var(--neg); color: #fff; }
   #historyTotal b { font-size: 19px; }
   details { margin-top: 16px; border-top: 1px solid var(--rule-2); padding-top: 14px; } summary { cursor: pointer; font-weight: 600; } details > div { margin-top: 10px; }
@@ -121,7 +123,7 @@
   @media (max-width: 1180px) and (min-width: 981px) { .link-row { flex-wrap: wrap; } .link-row > span { flex-basis: 60%; min-width: min-content; } #clock { max-width: 480px; } #middle { grid-template-columns: minmax(0, 1fr); } .deck { grid-template-columns: minmax(0, 1fr) 300px; padding-left: 24px; } .shell { grid-template-columns: 216px minmax(0, 1fr); } #stocksSection { padding-right: 22px; } #guard { padding-left: 22px; } }
   @media (max-width: 980px) {
     .wrap { padding: 0 18px; } header .wrap { min-height: 58px; gap: 8px; } header .wrap::after { inset-inline: 18px; } header button { min-height: 38px; padding-inline: 12px; font-size: 14px; }
-    nav { position: fixed; z-index: 4; display: flex; inset: auto 0 0 0; justify-content: space-around; background: var(--sheet); border-top: 1px solid var(--ink); padding-bottom: env(safe-area-inset-bottom); }
+    #offline { top: 58px; } nav { position: fixed; z-index: 4; display: flex; inset: auto 0 0 0; justify-content: space-around; background: var(--sheet); border-top: 1px solid var(--ink); padding-bottom: env(safe-area-inset-bottom); }
     nav a { display: flex; align-items: center; min-height: 54px; padding: 0 12px; font-weight: 600; text-decoration: none; } #toast { bottom: 72px; } footer .wrap { padding-bottom: 96px; }
     /* One column in the order people need it: how am I doing, what needs me, my stocks, how it turned out. */
     .shell, .deck { display: flex; flex-direction: column; align-items: stretch; padding-left: 0; } .shell { padding-left: 18px; }
@@ -143,7 +145,7 @@
     <a class="mark" href="#top">Afterbell</a>
     <nav aria-label="Sections">
       <a href="#stocksSection">Stocks</a>
-      <a href="#guard">Guard</a>
+      <a href="#guard">Hedges</a>
       <a href="#history">History</a>
       <a href="#connections">Connect</a>
     </nav>
@@ -158,39 +160,6 @@
 </div>
 
 <main class="wrap shell" id="top">
-  <aside aria-label="Connections and permission">
-    <section class="panel" id="connections">
-      <h2>Connections</h2>
-      <div class="conn" id="walletConn"><b>Wallet</b><div id="walletSlot" hidden></div></div>
-      <div class="conn"><b>Broker</b><div id="brokerBrief"></div></div>
-      <button class="quiet wide" data-drawer>Manage stocks and accounts</button>
-    </section>
-    <section class="panel" aria-label="Permission">
-        <fieldset id="modes" hidden>
-          <legend><h2>What Afterbell may do</h2></legend>
-          <label class="mode"><input type="radio" name="mode" value="approve" />Ask me first<span>It suggests a hedge before the close and waits for your yes.</span></label>
-          <label class="mode"><input type="radio" name="mode" value="auto" />Act on its own<span>It opens and closes hedges within your limits, without asking.</span></label>
-          <label class="mode"><input type="radio" name="mode" value="off" />Only watch<span>It shows you the moves and never suggests a hedge.</span></label>
-        </fieldset>
-        <p class="small soft" id="modeNote" style="margin-top:12px" hidden></p>
-    </section>
-    <section class="panel limits">
-      <h2>Your limits</h2>
-          <div id="limitsView"></div>
-          <form id="limitsForm" hidden>
-            <div class="fields">
-              <label>Most per hedge ($)<input name="maxUsdPerHedge" type="number" min="1" step="any" required /></label>
-              <label>Most per day ($)<input name="maxDailyUsd" type="number" min="1" step="any" required /></label>
-              <label>Most open at once ($)<input name="maxOpenUsd" type="number" min="1" step="any" required /></label>
-              <label>Alert me after a move of (%)<input name="gapAlertThresholdPct" type="number" min="0.1" step="any" required /></label>
-              <label>Nights to hedge<select name="nights"><option value="risky">Riskier than usual (about 1 in 5)</option><option value="every">Every night</option></select></label>
-              <label>Share of a holding to hedge (%)<input name="hedgePct" type="number" min="1" max="100" step="any" required /></label>
-            </div>
-            <button class="main">Save limits</button> <button type="button" class="quiet" id="limitsCancel">Cancel</button>
-          </form>
-    </section>
-  </aside>
-
   <div class="deck" id="deck">
     <section class="panel" id="stocksSection">
       <div class="head"><h2>Your stocks</h2><span class="soft small" id="stocksTotal"></span></div>
@@ -233,11 +202,44 @@
       <details id="alertsBox"><summary>Alerts</summary><div id="alerts"><p class="soft">Loading…</p></div></details>
     </section>
   </div>
+
+  <aside aria-label="Connections and permission">
+    <section class="panel" id="connections">
+      <h2>Connections</h2>
+      <div class="conn" id="walletConn"><b>Wallet</b><div id="walletSlot" hidden></div></div>
+      <div class="conn"><b>Broker</b><div id="brokerBrief"></div></div>
+      <button class="quiet wide" data-drawer>Manage stocks and accounts</button>
+    </section>
+    <section class="panel" aria-label="Permission">
+        <fieldset id="modes" hidden>
+          <legend><h2>What Afterbell may do</h2></legend>
+          <label class="mode"><input type="radio" name="mode" value="approve" />Ask me first<span>It suggests a hedge before the close and waits for your yes.</span></label>
+          <label class="mode"><input type="radio" name="mode" value="auto" />Act on its own<span>It opens and closes hedges within your limits, without asking.</span></label>
+          <label class="mode"><input type="radio" name="mode" value="off" />Only watch<span>It shows you the moves and never suggests a hedge.</span></label>
+        </fieldset>
+        <p class="small soft" id="modeNote" style="margin-top:12px" hidden></p>
+    </section>
+    <section class="panel limits">
+      <h2>Your limits</h2>
+          <div id="limitsView"></div>
+          <form id="limitsForm" hidden>
+            <div class="fields">
+              <label>Most per hedge ($)<input name="maxUsdPerHedge" type="number" min="1" step="any" required /></label>
+              <label>Most per day ($)<input name="maxDailyUsd" type="number" min="1" step="any" required /></label>
+              <label>Most open at once ($)<input name="maxOpenUsd" type="number" min="1" step="any" required /></label>
+              <label>Alert me after a move of (%)<input name="gapAlertThresholdPct" type="number" min="0.1" step="any" required /></label>
+              <label>Nights to hedge<select name="nights"><option value="risky">Riskier than usual (about 1 in 5)</option><option value="every">Every night</option></select></label>
+              <label>Share of a holding to hedge (%)<input name="hedgePct" type="number" min="1" max="100" step="any" required /></label>
+            </div>
+            <button class="main">Save limits</button> <button type="button" class="quiet" id="limitsCancel">Cancel</button>
+          </form>
+    </section>
+  </aside>
 </main>
 <footer><div class="wrap small soft"><p class="prose">A hedge can only offset a further fall after it opens, and it loses money if the price climbs back. Prices while the market is closed come from tokenized versions of your stocks that trade around the clock, and can differ from the price your broker opens at.</p><p style="margin-top:10px"><a href="/welcome">How Afterbell works</a></p></div></footer>
 
 <dialog id="drawer" aria-labelledby="drawerTitle">
-  <div class="head"><h2 id="drawerTitle">Stocks and accounts</h2><div class="actions" style="margin:0"><button class="stop" id="drawerStop" hidden>Stop hedging</button><button class="quiet" id="drawerClose">Close</button></div></div>
+  <div class="head"><h2 id="drawerTitle">Stocks and accounts</h2><div class="actions" style="margin:0"><button class="stop" id="drawerStop" hidden>Stop hedging</button><button class="quiet" id="drawerClose" autofocus>Close</button></div></div>
   <section><h3>Brokerage accounts</h3><div id="brokerage"></div></section>
   <section id="manual"><h3>Stocks added by hand</h3>
     <ul class="list" id="manualList"></ul>
@@ -247,6 +249,7 @@
       <button class="main">Add stock</button>
     </form>
     <datalist id="tickerList"></datalist>
+    <p class="soft small" id="supported" style="margin-top:12px"></p>
   </section>
   <section id="uncoveredSection" hidden><h3>Not protected</h3>
     <p class="soft">You hold these, but Afterbell can't watch or hedge them.</p>

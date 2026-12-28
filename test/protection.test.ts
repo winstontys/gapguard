@@ -88,7 +88,7 @@ const reopen = () => {
 };
 
 beforeEach(() => {
-  getDb().exec("DELETE FROM holdings; DELETE FROM hedge_steps; DELETE FROM hedge_ledger; DELETE FROM hedge_proposals; DELETE FROM settings_overrides; DELETE FROM brokerage_accounts;");
+  getDb().exec("DELETE FROM holdings; DELETE FROM hedge_steps; DELETE FROM hedge_ledger; DELETE FROM hedge_proposals; DELETE FROM settings_overrides; DELETE FROM brokerage_accounts; DELETE FROM sent_notices;");
   now = EVENING;
   gapPct = {};
   risky = new Set(["TSLA", "QQQ"]);
@@ -605,6 +605,32 @@ describe("stopping it", () => {
     expect(ledger()).toHaveLength(2);
   });
 
+  it("says once that a hedge stays open past the reopening because of Stop", async () => {
+    protection.setMode("auto");
+    await tick(2);
+    store.set("paused", true);
+    messages = [];
+    await tick(2);
+    expect(messages).toEqual([]);
+    reopen();
+    await tick(3);
+    protection = make();
+    await tick();
+    expect(messages).toEqual([expect.stringMatching(/TSLA hedge is still open[^]*you stopped hedging/)]);
+    expect(ledger()).toHaveLength(1);
+  });
+
+  it("drops an agreed hedge when it is too late, and names Stop as the reason", async () => {
+    now = FRIDAY_NOON;
+    await tick();
+    await protection.approve(waiting()[0]!.id);
+    store.set("paused", true);
+    now = FRIDAY_CLOSE + 2 * HOUR;
+    await tick(2);
+    expect(waiting()).toEqual([]);
+    expect(messages.filter((m) => /didn't open[^]*Hedging was stopped/.test(m))).toHaveLength(1);
+  });
+
   it("never acts with real money", async () => {
     protection = make({ available: false });
     protection.setMode("auto");
@@ -626,6 +652,15 @@ describe("closing", () => {
     await tick(3);
     expect(ledger().at(-1)).toEqual(["unwind", "TSLAX", 800, "auto:reopen"]);
     expect(ledger()).toHaveLength(3);
+  });
+
+  it("says what the hedge made or lost", async () => {
+    protection.setMode("auto");
+    await tick(2);
+    reopen();
+    gapPct.TSLAX = -4;
+    await tick();
+    expect(messages.at(-1)).toMatch(/closed the TSLA hedge[^]*The hedge itself made \$20\.00 before costs/);
   });
 
   it("closes on the next start if the app was off when the market reopened", async () => {
@@ -736,5 +771,48 @@ describe("in automatic mode, a hedge that never opened", () => {
     await tick(2);
     expect(ledger()).toHaveLength(1);
     expect(messages.filter((m) => m.includes("Not hedged"))).toEqual([]);
+  });
+
+  it("is reported when Afterbell was off around the close, but not after an ordinary restart", async () => {
+    protection.setMode("auto");
+    now = LATE;
+    protection = make();
+    await tick(2);
+    expect(messages).toEqual([expect.stringMatching(/Not hedged tonight: TSLA[^]*off or stopped around the close/)]);
+
+    getDb().exec("DELETE FROM sent_notices");
+    messages = [];
+    risky = new Set();
+    now = EVENING;
+    await tick();
+    now = LATE;
+    risky = new Set(["TSLA"]);
+    protection = make();
+    await tick(2);
+    expect(messages).toEqual([]);
+  });
+
+  it("isn't reported to someone who turned it on, or added the stock, afterwards", async () => {
+    now = LATE;
+    protection.setMode("auto");
+    await tick(2);
+    expect(messages).toEqual([]);
+  });
+
+  it("isn't reported while a hedge opened by hand covers the stock", async () => {
+    await execute("open", "TSLAX", 100, store.get(), "manual:web");
+    protection = make({ risk: async () => { throw new Error("no answer"); } });
+    protection.setMode("auto");
+    await tick(2);
+    now = LATE;
+    await tick(2);
+    expect(messages).toEqual([]);
+  });
+
+  it("says so when a limit made it smaller", async () => {
+    store.update({ maxUsdPerHedge: 100 });
+    protection.setMode("auto");
+    await tick();
+    expect(messages.at(-1)).toMatch(/Shorted \$100\.00[^]*less than you wanted hedged, because of your per-hedge limit/);
   });
 });

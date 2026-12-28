@@ -4,6 +4,7 @@ import { logger } from "../logger.js";
 import { OWNER_ID, runAsUser } from "../users/context.js";
 import { getDb } from "../portfolio/db.js";
 import { AccountError, findUserByTelegram, getUser, linkTelegram } from "../users/users.js";
+import { splitMessage } from "./format.js";
 import { health } from "../ops/health.js";
 
 /** Telegram is optional. Without a token the dashboard and monitor still run, and alerts only show on the dashboard. */
@@ -96,7 +97,7 @@ export async function tryTelegram(userId: number, text: string): Promise<"sent" 
   const chatId = telegramEnabled ? telegramChatOf(userId) : null;
   if (!chatId) return "sent";
   try {
-    await getBot().api.sendMessage(chatId, text, { parse_mode: "Markdown" });
+    for (const part of splitMessage(text)) await getBot().api.sendMessage(chatId, part, { parse_mode: "Markdown" });
     health.ok("telegram");
     return "sent";
   } catch (err) {

@@ -3,6 +3,7 @@ import type { ClosedSession } from "../market/clock.js";
 import type { GapReading } from "../market/gap.js";
 import type { HedgeFill, Holding } from "../portfolio/db.js";
 import { openLimitUsd, type Settings } from "../settings.js";
+import { PROTECTION_OPENS } from "../market/reconcileMath.js";
 import { hedgeCostUsd, QUOTED_BPS } from "../strategy/costs.js";
 import { resultsAreRisky } from "../strategy/earnings.js";
 import type { GapRisk } from "../strategy/risk.js";
@@ -61,6 +62,8 @@ export type Plan =
       /** Expected cost of opening and closing it, in dollars. */
       costUsd: number;
       reason: string;
+      /** Which limit made it smaller than wanted, or null if none did. */
+      heldDownBy: string | null;
       /** Set when only a person should approve this one, even in automatic mode. */
       needsPerson: string | null;
     }
@@ -109,7 +112,8 @@ export function planHedge(input: PlanInput): Plan {
 
   const share = (usdAmount / value) * 100;
   const tightest = settings.maxUsdPerHedge <= Math.min(leftToday, leftOpen) ? "per-hedge limit" : leftToday <= leftOpen ? "daily limit" : "limit on all open hedges";
-  const limited = usdAmount < uncovered - 0.01 ? `, held down by your ${tightest}` : "";
+  const heldDownBy = usdAmount < uncovered - 0.01 ? tightest : null;
+  const limited = heldDownBy ? `, held down by your ${heldDownBy}` : "";
   const doubts = [
     Math.abs(gap.gapPct) > ODD_PRICE_PCT &&
       `The token is ${Math.abs(gap.gapPct).toFixed(1)}% ${gap.gapPct < 0 ? "below" : "above"} the stock, which is unusual at the close. Please check the news and the price yourself.`,
@@ -120,6 +124,7 @@ export function planHedge(input: PlanInput): Plan {
   return {
     kind: "hedge",
     usdAmount,
+    heldDownBy,
     costUsd: hedgeCostUsd(position.ticker, usdAmount, (session.reopenAt - session.closeAt) / HOUR_MS),
     reason:
       `${
@@ -154,9 +159,6 @@ export function yearlyCostUsd(holdings: { ticker: string; valueUsd: number }[], 
   const nights = (ticker: string) => (settings.hedgeNights === "every" ? NIGHTS_A_YEAR : NIGHTS_A_YEAR * RISKY_SHARE + (RESULTS_NIGHTS[ticker] ?? 0));
   return wanted.reduce((sum, w) => sum + hedgeCostUsd(w.ticker, w.usd * fits, AVERAGE_HOURS) * nights(w.ticker), 0);
 }
-
-/** triggered_by values written by protection, as opposed to "manual:...". */
-export const PROTECTION_OPENS = new Set(["approved", "auto"]);
 
 /**
  * Shares of the open short on one ticker that protection opened and still has to close. Hedges the user

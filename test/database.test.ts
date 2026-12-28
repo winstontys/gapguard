@@ -149,6 +149,61 @@ describe("backups", () => {
     after.getDb().close();
   });
 
+  it("replaces a damaged database, keeping its files", async () => {
+    const app = await start();
+    app.addHolding("TSLA", "TSLAX", 1);
+    const saved = await app.backUp();
+    app.getDb().close();
+    writeFileSync(path, "this is not a database any more".repeat(400));
+    const replaced = app.restore(saved)!;
+    app.releaseInstanceLock();
+    expect(readFileSync(replaced, "utf-8")).toContain("not a database any more");
+    const after = await start();
+    expect(after.listHoldings()).toHaveLength(1);
+    after.getDb().close();
+  });
+
+  it("restores once at the next start when asked while running", async () => {
+    const app = await start();
+    app.addHolding("TSLA", "TSLAX", 1);
+    const saved = await app.backUp();
+    app.addHolding("QQQ", "QQQX", 1);
+    expect(() => app.restoreOnNextStart(join(dir, "missing.sqlite"))).toThrow();
+    app.restoreOnNextStart(saved);
+    app.getDb().close();
+
+    const next = await start();
+    next.runQueuedRestore();
+    expect(next.listHoldings()).toHaveLength(1);
+    next.addHolding("QQQ", "QQQX", 1);
+    next.getDb().close();
+    next.releaseInstanceLock();
+    const later = await start();
+    later.runQueuedRestore();
+    expect(later.listHoldings()).toHaveLength(2);
+    later.getDb().close();
+  });
+
+  it("can be made without upgrading a database an older version is using", async () => {
+    await oldDatabase();
+    const app = await start();
+    const copy = new Database(await app.backUpAsIs(), { readonly: true });
+    expect(copy.prepare("SELECT COUNT(*) FROM holdings").pluck().get()).toBe(2);
+    copy.close();
+    const same = new Database(path);
+    expect(same.prepare("SELECT COUNT(*) FROM sqlite_master WHERE name = 'schema_migrations'").pluck().get()).toBe(0);
+    same.close();
+  });
+
+  it("don't keep prices nobody looks at any more", async () => {
+    const app = await start();
+    const price = { xstockTicker: "TSLAX", livePrice: 1, referenceClose: 1, gapPct: 0, marketOpen: false };
+    app.insertGapSnapshot(price);
+    expect(app.dropOldPrices()).toBe(0);
+    expect(app.dropOldPrices(Date.now() + 15 * 86_400_000)).toBe(1);
+    app.getDb().close();
+  });
+
   it("drops copies from old upgrades and restores, and nothing else", async () => {
     const app = await start();
     app.getDb();

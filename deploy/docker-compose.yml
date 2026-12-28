@@ -1,8 +1,13 @@
 # Afterbell on your own server, with an https address from Caddy. Setup steps: docs/hosting.md
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
 services:
   gapguard:
     build: ..
     restart: unless-stopped
+    logging: *logging
     env_file: ../.env
     environment:
       # Fixed here, because the parts below depend on them.
@@ -19,6 +24,7 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *logging
     ports: ["80:80", "443:443"]
     environment:
       PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}

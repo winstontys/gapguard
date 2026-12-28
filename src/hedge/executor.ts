@@ -1,6 +1,7 @@
 import { config, isLiveMode } from "../config.js";
 import { logger } from "../logger.js";
 import { resolveTicker, type XStockEntry } from "../xstocks/resolver.js";
+import { resolveUnderlying } from "../xstocks/underlying.js";
 import { getGapReading, getPriceReading, type PriceReading } from "../market/gap.js";
 import type { TokenPrice } from "../market/priceFeed.js";
 import { hedgePnlAt } from "../market/reconcileMath.js";
@@ -488,7 +489,7 @@ export async function repayLoan(
 /** USD value of the simulated short still open on a ticker, from the dry-run ledger. */
 function simulatedShortUsd(xstockTicker: string, livePrice: number): number {
   const { netShares } = hedgePnlAt(listHedgeFillsBetween(xstockTicker, 0, Date.now() + 1), livePrice);
-  if (netShares >= 0) throw new Error(`no simulated short open on ${xstockTicker}`);
+  if (netShares >= -1e-9) throw new RiskLimitError(`there is no open ${resolveUnderlying(xstockTicker) ?? xstockTicker} hedge to close`);
   return -netShares * livePrice;
 }
 
@@ -536,7 +537,7 @@ export async function recordHedge(
 ): Promise<HedgeOutcome> {
   const upperTicker = ticker.toUpperCase();
   const xstock = resolveTicker(upperTicker);
-  if (!xstock) throw new Error(`unknown xStock ticker: ${upperTicker}`);
+  if (!xstock) throw new RiskLimitError(`unknown stock: ${upperTicker}`);
 
   const current = typeof settings === "function" ? settings : () => settings;
   // Pressing Stop after this was asked for cancels it, even if hedging was stopped already.
@@ -561,7 +562,8 @@ export async function recordHedge(
 
   if (!isLiveMode) {
     assertAllowed(gap.livePrice);
-    const usdAmount = amount === "all" ? simulatedShortUsd(upperTicker, gap.livePrice) : amount;
+    // Never more than is open: buying back extra would hide the next hedge.
+    const usdAmount = side === "unwind" ? Math.min(amount === "all" ? Infinity : amount, simulatedShortUsd(upperTicker, gap.livePrice)) : Number(amount);
     insertHedge({ ...entry, ts: Date.now(), usdAmount, priceUsd: gap.livePrice, txSignature: null, status: "dry-run", notes: null });
     logger.info({ side, ticker: upperTicker, usdAmount }, "dry-run hedge recorded, nothing signed");
     return { side, ticker: upperTicker, live: false, usdAmount, priceUsd: gap.livePrice, gapPct: gap.gapPct, signatures: [] };

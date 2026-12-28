@@ -419,8 +419,13 @@ describe("accounts over the web", () => {
     const bits = [...(key as string)].map((c) => alphabet.indexOf(c).toString(2).padStart(5, "0")).join("");
     const raw = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
     const code = codeAt(raw, Math.floor(Date.now() / 30_000));
+    const elsewhere = browser();
+    expect((await elsewhere.post("/api/auth/login", BEN)).status).toBe(200);
     const { recoveryCodes } = (await ben.post("/api/account/two-factor/finish", { code })).body;
     expect(recoveryCodes).toHaveLength(8);
+    // Whoever was signed in elsewhere never showed a code.
+    expect((await elsewhere.get("/api/state")).status).toBe(401);
+    expect((await ben.get("/api/state")).status).toBe(200);
 
     const visitor = browser();
     expect(await visitor.post("/api/auth/login", BEN)).toMatchObject({ status: 401, body: { needsCode: true } });

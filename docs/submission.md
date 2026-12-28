@@ -1,5 +1,8 @@
 # Gap Guard
 
+> **Correction, 29 Dec 2026:** the price test results here are wrong, and too low. The test read prices from about half an
+> hour after the open instead of before it. The corrected results are in the [README](../README.md#does-the-tape-actually-predict-the-open).
+
 **Hedging the hours your broker is closed, using stocks that never stop trading.**
 
 Your broker is open 32 hours a week. Tokenized stocks on Solana trade all 168. Gap Guard reads the

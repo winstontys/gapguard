@@ -35,6 +35,6 @@ button:hover, .button:hover { background: var(--hover); border-color: var(--ink-
 button:disabled { opacity: .45; cursor: default; }
 button.main, button.decide, .button.main { background: var(--ink); border-color: var(--ink); color: #fff; } button.main:hover, button.decide:hover, .button.main:hover { background: #33373e; }
 button.stop { color: var(--neg); border-color: var(--neg); } button.stop:hover { background: #fbeeee; border-color: var(--neg); }
-input, select { width: 100%; min-width: 0; min-height: 44px; padding: 8px 11px; border: 1px solid var(--rule); background: var(--sheet); } input:focus, select:focus { border-color: var(--ink); }
+input, select { width: 100%; min-width: 0; min-height: 44px; padding: 8px 11px; border: 1px solid #878d96; background: var(--sheet); } input:focus, select:focus { border-color: var(--ink); }
 label { display: block; font-weight: 600; font-size: 13.5px; } label > input, label > select { margin-top: 4px; font-weight: 400; font-size: 16px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

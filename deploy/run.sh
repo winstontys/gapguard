@@ -3,6 +3,8 @@
 # Hosts attach the /data disk as root. This hands it to an ordinary user and then runs as that user,
 # so the app never has root's rights and never leaves files it can't open itself.
 set -e
+# Some hosts put their start command after this script's name instead of in its place.
+if [ "$1" = "gapguard" ]; then shift; fi
 umask 077
 cd /app
 if [ "$1" = "start" ]; then set -- node dist/index.js; else set -- node dist/admin.js "$@"; fi

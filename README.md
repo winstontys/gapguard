@@ -5,17 +5,18 @@ Formerly called Gap Guard. The repository, commands and file names still say `ga
 A weekend/overnight gap-risk guard for a **real** stock portfolio, built for the
 [Stocklana hackathon](https://hackathons.solana.com/hackathons/stocklana).
 
-Your broker is only open ~6.5 hours a day, Monday-Friday. The rest of the time (nights, weekends,
-holidays) your real positions sit there exposed, with no way to react until the market reopens.
+Regular trading runs about 6.5 hours a day, Monday to Friday. Some brokers offer extended hours, but overnight, at
+weekends and on holidays your real positions mostly sit there exposed.
 [xStocks](https://docs.xstocks.fi/docs) are tokenized US equities on Solana, 1:1 backed and trading
-24/7. They don't have that problem: price discovery for AAPL, TSLA, NVDA and the rest keeps happening
+24/7. Price discovery for AAPL, TSLA, NVDA and the rest keeps happening
 around the clock.
 
 Afterbell turns that into a tool:
 - You tell it what you actually hold.
 - It watches the matching xStock drift from the real market's last close while your broker is dark,
   and alerts you past a threshold.
-- It hedges with a **real on-chain short**: borrow the xStock from Kamino, sell it.
+- It practises a hedge, simulated unless you change the mode: a **short**, meaning it borrows the xStock from Kamino and
+  sells it.
 - After the open, it reconciles what really happened: how far the stock gapped, what your position
   moved while you couldn't act, how well the 24/7 market called the open, and what the hedge was
   worth.
@@ -23,14 +24,25 @@ Afterbell turns that into a tool:
 It runs as a **local dashboard**, a **Telegram bot**, or both — Telegram is optional, so you can try
 the whole thing with no accounts and no money.
 
+> Practice software, not financial advice. Afterbell is independent, and not affiliated with or endorsed by the companies,
+> funds, brokers, wallets or token issuers named here.
+
 ## Quickstart
 
+You need [Node.js](https://nodejs.org) 22.12 or newer and [Git](https://git-scm.com). On Mac, Linux or Windows
+PowerShell, run these one at a time:
+
 ```bash
-npm install && cp .env.example .env
-npm run dev                # dashboard on http://127.0.0.1:8788
+git clone https://github.com/winstontys/gapguard
+cd gapguard
+npm install
+cp .env.example .env
+npm run dev
 ```
 
-Needs Node 22.12 or newer. That's the whole setup. No account, no key, no money: dry-run mode uses live xStock and stock prices
+Then open http://127.0.0.1:8788. If PowerShell says that running scripts is disabled, type `npm.cmd` instead of `npm`.
+
+That's the whole setup. No account, no key, no money: dry-run mode uses live xStock and stock prices
 and simulates hedges. From there:
 
 ```bash
@@ -56,23 +68,24 @@ xStock moved while the market was shut against how far the stock actually gapped
 points. The baseline is assuming no gap at all — which is what you're stuck with when your broker
 is closed.
 
-252 windows across 3 months (to 24 Dec 2026):
+252 windows across 3 months (to 28 Dec 2026), with the price at 9:00 New York, the last full hour before the open:
 
 | Ticker | Windows | Mean abs error | Baseline | Direction called |
 | --- | --- | --- | --- | --- |
-| SPY | 63 | 0.45pp | 0.56pp | 40/56 (71%) |
-| QQQ | 63 | 0.59pp | 0.98pp | 51/61 (84%) |
-| NVDA | 63 | 1.31pp | 2.68pp | 51/60 (85%) |
-| TSLA | 63 | 1.51pp | 1.67pp | 49/61 (80%) |
-| **All** | **252** | **0.97pp** | **1.47pp** | **191/238 (80%)** |
+| SPY | 63 | 0.37pp | 0.56pp | 47/56 (84%) |
+| QQQ | 63 | 0.39pp | 0.98pp | 58/61 (95%) |
+| NVDA | 63 | 0.81pp | 2.68pp | 55/60 (92%) |
+| TSLA | 63 | 0.46pp | 1.67pp | 58/61 (95%) |
+| **All** | **252** | **0.51pp** | **1.47pp** | **218/238 (92%)** |
 
 Read honestly:
-- **Direction is the real signal.** 80% of the time the tape called which way the stock would open.
-- **The size is only roughly right.** The usual miss is still two thirds of the gap itself, so sizing a hedge off the raw
-  predicted move is a bad idea.
-- **TSLA is the weakest.** It beat the baseline only slightly here, and in the three months to Sept 2026 it did worse than
-  assuming no gap (1.22pp against 1.06pp). TSLAx's thinner off-hours liquidity overshoots.
-- **xStocks carry a small persistent premium** to the underlying (SPYx +0.67%, QQQx +0.26% on
+- **It gets easier close to the open.** Eight hours before it, the direction was right 188 of 238 times (79%) and the
+  mean error was 1.02pp. Direction leaves out gaps under 0.1%.
+- **Corrected on 29 Dec 2026.** This table used to say 80% and 0.97pp. The price source stamps each hour with its start,
+  and the test took that for the time of the hour's last price, so it scored prices from about half an hour *after* the
+  open. The older results in `docs/` have the same mistake.
+- **Knowing the gap isn't avoiding it.** By then it has mostly happened, which is why Afterbell hedges before the close.
+- **xStocks carry a small persistent premium** to the underlying (SPYx +0.67%, QQQx +0.34% on
   average). That's why the report measures move-vs-move rather than comparing price levels, which
   would silently bake the premium into every "error".
 

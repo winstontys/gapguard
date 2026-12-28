@@ -2,7 +2,7 @@
  * Does the 24/7 xStock tape actually call the next open?
  *
  * For every close -> open window in the range, this compares:
- *   predicted = how far the xStock moved from the closing hour to just before the reopen
+ *   predicted = how far the xStock moved from the close to the last full hour before the reopen (9:00 New York)
  *   actual    = how far the real stock gapped, prior close -> official open
  * and scores the error in percentage points. The baseline is assuming no gap at all
  * (what you're stuck with when your broker is shut), so "mean |error| vs mean |gap|"
@@ -19,6 +19,8 @@ import { resolveTicker } from "../src/xstocks/resolver.js";
 import { resolveXStockFor } from "../src/xstocks/underlying.js";
 
 const RANGE = process.env.BACKTEST_RANGE ?? "3mo";
+/** The same score with the price from this much earlier, because just before the open is the easiest time to be right. */
+const EARLIER_HOURS = 8;
 const tickers = process.argv.slice(2).length > 0 ? process.argv.slice(2).map((t) => t.toUpperCase()) : ["QQQ", "SPY", "NVDA", "TSLA"];
 
 const pctChange = (from: number, to: number) => ((to - from) / from) * 100;
@@ -36,6 +38,8 @@ interface WindowResult {
   spanHours: number;
   actualGapPct: number;
   predictedGapPct: number;
+  /** The move as it stood EARLIER_HOURS before the reopen. */
+  earlierGapPct: number;
   errorPp: number;
   basisPct: number;
 }
@@ -63,12 +67,14 @@ async function backtest(underlying: string): Promise<WindowResult[]> {
 
     const actualGapPct = pctChange(closed.close, reopened.open);
     const predictedGapPct = pctChange(atClose, last.price);
+    const earlier = priceAt(tape, reopenTs - EARLIER_HOURS * 3_600_000) ?? atClose;
     results.push({
       closeDate: closed.date,
       reopenDate: reopened.date,
       spanHours: (reopenTs - closeTs) / 3_600_000,
       actualGapPct,
       predictedGapPct,
+      earlierGapPct: pctChange(atClose, earlier),
       errorPp: predictedGapPct - actualGapPct,
       basisPct: pctChange(closed.close, atClose),
     });
@@ -124,4 +130,7 @@ if (all.length > 0) {
     `\n=== ALL: ${all.length} windows | mean |error| ${mean(errors).toFixed(2)}pp vs ${mean(gaps).toFixed(2)}pp baseline | ` +
       `direction ${hits}/${directional.length} (${((hits / Math.max(1, directional.length)) * 100).toFixed(0)}%) ===`
   );
+  const missed = all.map((r) => Math.abs(r.earlierGapPct - r.actualGapPct));
+  const early = directional.filter((r) => Math.sign(r.earlierGapPct) === Math.sign(r.actualGapPct)).length;
+  console.log(`=== ${EARLIER_HOURS} hours before the open: mean |error| ${mean(missed).toFixed(2)}pp | direction ${early}/${directional.length} (${((early / Math.max(1, directional.length)) * 100).toFixed(0)}%) ===`);
 }

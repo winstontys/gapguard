@@ -10,16 +10,22 @@ export function listMigrations(): string[] {
   return readdirSync(MIGRATIONS_DIR).filter((name) => name.endsWith(".sql")).sort();
 }
 
+const hasTable = (db: Database.Database, name: string) => db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) !== undefined;
+
+/** Migrations this database hasn't seen. */
+export function dueMigrations(db: Database.Database): string[] {
+  const done = new Set(hasTable(db, "schema_migrations") ? (db.prepare(`SELECT name FROM schema_migrations`).pluck().all() as string[]) : []);
+  return listMigrations().filter((name) => !done.has(name));
+}
+
 /**
  * Runs every migration this database hasn't seen, each one all or nothing. They are remembered by name,
  * so one that arrives later with a lower number still runs. Never edit a migration that has been
  * released: add another. `beforeUpgrade` runs first if there is existing data to protect.
  */
 export function migrate(db: Database.Database, beforeUpgrade: () => void = () => {}): string[] {
-  const hasTable = (name: string) => db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) !== undefined;
-  const existing = hasTable("holdings");
-  const done = new Set(hasTable("schema_migrations") ? (db.prepare(`SELECT name FROM schema_migrations`).pluck().all() as string[]) : []);
-  const due = listMigrations().filter((name) => !done.has(name));
+  const existing = hasTable(db, "holdings");
+  const due = dueMigrations(db);
   if (due.length === 0) return [];
   if (existing) beforeUpgrade();
 

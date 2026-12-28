@@ -1,11 +1,11 @@
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
 import type { PricePoint } from "../market/reconcileMath.js";
 import { currentUserId } from "../users/context.js";
-import { migrate } from "./migrate.js";
+import { dueMigrations, migrate } from "./migrate.js";
 
 let cachedDb: Database.Database | null = null;
 
@@ -21,12 +21,22 @@ export function getDb(): Database.Database {
   // WAL defaults to NORMAL here, which can lose the last commits on power loss. A hedge step has to
   // be on disk before its transaction is sent.
   db.pragma("synchronous = FULL");
-  const applied = migrate(db, () => {
-    const copy = `${path}.before-upgrade-${Date.now()}`;
-    db.prepare(`VACUUM INTO ?`).run(copy);
-    chmodSync(copy, 0o600);
-    logger.info({ copy }, "copied the database before upgrading it");
-  });
+  const due = dueMigrations(db).length;
+  let copy: string | null = null;
+  let applied: string[];
+  try {
+    applied = migrate(db, () => {
+      copy = `${path}.before-upgrade-${Date.now()}`;
+      db.prepare(`VACUUM INTO ?`).run(copy);
+      chmodSync(copy, 0o600);
+      logger.info({ copy }, "copied the database before upgrading it");
+    });
+  } catch (err) {
+    // Nothing changed, so the copy is a spare. A host that keeps restarting would fill the disk with them.
+    if (copy && dueMigrations(db).length === due) rmSync(copy, { force: true });
+    db.close();
+    throw err;
+  }
   if (applied.length > 0) logger.info({ applied }, "database is up to date");
 
   cachedDb = db;
@@ -373,6 +383,14 @@ export function listHedgedTickers(): string[] {
     .prepare(`SELECT DISTINCT xstock_ticker AS ticker FROM hedge_ledger WHERE user_id = ? AND status IN ('confirmed', 'dry-run')`)
     .all(currentUserId()) as { ticker: string }[];
   return rows.map((r) => r.ticker);
+}
+
+/** Reports and charts only look back to the last close, which a long weekend puts 5 days away at most. */
+const PRICES_KEPT_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** A price per stock per minute would fill the disk in the end. */
+export function dropOldPrices(now = Date.now()): number {
+  return getDb().prepare(`DELETE FROM gap_snapshots WHERE ts < ?`).run(now - PRICES_KEPT_MS).changes;
 }
 
 export function insertGapSnapshot(reading: {

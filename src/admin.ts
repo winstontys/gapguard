@@ -3,9 +3,13 @@
  *
  *   npm run admin -- help          (in the container: node dist/admin.js help)
  */
+import { existsSync } from "node:fs";
+import Database from "better-sqlite3";
 import { appUrl, config, signInRequired } from "./config.js";
-import { backUp, restore } from "./backup.js";
+import { backUpAsIs, restore, restoreOnNextStart } from "./backup.js";
+import { holdInstanceLock } from "./instanceLock.js";
 import { getDb } from "./portfolio/db.js";
+import { dueMigrations } from "./portfolio/migrate.js";
 import { OWNER_ID } from "./users/context.js";
 import { resealSecrets } from "./users/secrets.js";
 import { hasTwoFactor, stopTwoFactor } from "./users/totp.js";
@@ -23,6 +27,7 @@ const HELP = `Usage:
   enable <email>         Undo that
   backup                 Copy the database now
   restore <file>         Replace the database with a backup. Stop Afterbell first.
+  restore-next <file>    The same, at the next start. For hosts whose shell only works while Afterbell runs.
   rotate-key             Encrypt stored secrets again after changing ENCRYPTION_KEY. Stop Afterbell first.`;
 
 function userWith(email: string | undefined): User {
@@ -39,6 +44,17 @@ function resetLink(userId: number): string {
   return link("reset", issueCode("reset", userId, DAY_MS));
 }
 
+/** This version may be newer than the one that is running, which couldn't work with an upgraded database. */
+function assertNoUpgradeWhileRunning(): void {
+  if (!existsSync(config.DATABASE_PATH)) return;
+  const db = new Database(config.DATABASE_PATH);
+  try {
+    if (dueMigrations(db).length > 0) holdInstanceLock(0);
+  } finally {
+    db.close();
+  }
+}
+
 // Backups and a first database are private to the account running this.
 process.umask(0o077);
 
@@ -49,10 +65,17 @@ async function run(command: string | undefined, argument: string | undefined): P
     const replaced = restore(argument);
     return `Restored ${argument}.${replaced ? ` The database it replaced is at ${replaced}.` : ""} Start Afterbell again.`;
   }
+  if (command === "restore-next") {
+    if (!argument) throw new Error("Which file? Usage: restore-next <file>");
+    restoreOnNextStart(argument);
+    return `${argument} replaces the database when Afterbell next starts. Restart it now.`;
+  }
+  if (command === "backup") return `Saved ${await backUpAsIs()}`;
   if (["owner", "reset-link"].includes(command ?? "") && !signInRequired) {
     throw new Error("This copy has one user, who doesn't sign in. Set REQUIRE_SIGN_IN=true to ask for a password, or HOSTED=true for several people.");
   }
   if (command === "invite" && !config.HOSTED) throw new Error("This copy is for one person. Set HOSTED=true for several people.");
+  assertNoUpgradeWhileRunning();
   getDb();
 
   switch (command) {
@@ -81,8 +104,6 @@ async function run(command: string | undefined, argument: string | undefined): P
       setDisabled(user.id, command === "disable");
       return `${user.email} is ${command}d.`;
     }
-    case "backup":
-      return `Saved ${await backUp()}`;
     case "rotate-key":
       return `Encrypted ${resealSecrets()} secrets with the current key. ENCRYPTION_KEY_OLD can be removed now.`;
     default:

@@ -22,8 +22,28 @@ const practice = () => !state.live;
 /** Hedges trade the tokenized stock (TSLAX), but people know the stock they own (TSLA). */
 const stockName = (x) => state.holdings.find((h) => h.xstockTicker === x)?.ticker ?? x;
 
-/** Writes only when something changed, so a refresh doesn't steal focus from a button. */
-function put(el, html) { if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; } }
+/** How to find a button again after its list was drawn anew: by its data- attributes. */
+function selectorOf(el) {
+  const data = [...(el?.attributes ?? [])].filter((a) => a.name.startsWith("data-") && a.name !== "data-html");
+  return data.length ? el.localName + data.map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join("") : null;
+}
+
+/** Writes only when something changed, and gives a focused button inside it its focus back. */
+function put(el, html) {
+  if (el.dataset.html === html) return;
+  const focused = el.contains(document.activeElement) ? selectorOf(document.activeElement) : null;
+  el.dataset.html = html;
+  el.innerHTML = html;
+  if (focused) el.querySelector(focused)?.focus({ preventScroll: true });
+}
+
+/** A button drawn anew between press and release gets no click, so drawing waits for the release. */
+let pressed = false, drawAfterPress = false;
+document.addEventListener("pointerdown", () => { pressed = true; }, true);
+for (const [target, type] of [[document, "pointerup"], [document, "pointercancel"], [window, "blur"]]) target.addEventListener(type, () => setTimeout(() => {
+  pressed = false;
+  if (drawAfterPress) { drawAfterPress = false; render(); }
+}), true);
 
 async function api(path, body) {
   // X-Gap-Guard forces a CORS preflight, so another site in this browser can't POST here.
@@ -116,6 +136,7 @@ function render() {
 
   if ($("tickerList").options.length !== s.supportedTickers.length) {
     $("tickerList").innerHTML = s.supportedTickers.map((t) => `<option>${esc(t)}</option>`).join("");
+    $("supported").textContent = `Afterbell can watch ${new Intl.ListFormat("en").format(s.supportedTickers)}.`;
   }
 }
 
@@ -134,7 +155,10 @@ function renderCore(s, stocks, total) {
     read("The market is open for another", esc(s.market.countdown), "");
     $("sub").textContent = `You can trade as usual. Afterbell takes over the watch when it closes, ${next} your time.`;
   } else {
-    const since = session ? `since ${marketDay(session.closeTs)}'s close` : "since the market closed";
+    const day = session && marketDay(session.closeTs);
+    // The clock beside it shows the viewer's own time, where it can already be the next day.
+    const abroad = session && day !== new Date(session.closeTs).toLocaleDateString("en-US", { weekday: "long" });
+    const since = session ? `since ${day}'s close${abroad ? " in New York" : ""}` : "since the market closed";
     if (priced.length === 0) read("No prices for your stocks right now");
     else if (Math.abs(total) < 0.5) read(`Your stocks are flat ${since}`);
     else read(`Your stocks are ${total < 0 ? "down" : "up"}`, brief(Math.abs(total)), since, tone(total));
@@ -404,7 +428,7 @@ function renderSetup(s, empty) {
   const wallet = $("walletSlot").querySelector("button"), linked = Boolean(wallet?.ariaLabel);
   $("setupWalletGo").hidden = !wallet || linked;
   $("setupWalletGo").closest("li").classList.toggle("done", linked);
-  $("setupMode").textContent = `${MODE_TEXT[s.permission?.mode] ?? MODE_TEXT.off} You can change it at the side at any time.`;
+  $("setupMode").textContent = `${MODE_TEXT[s.permission?.mode] ?? MODE_TEXT.off} You can change it at any time under What Afterbell may do.`;
 }
 
 function renderReport(rows) {
@@ -441,6 +465,9 @@ function niceStep(range) {
   const raw = range / 3, mag = 10 ** Math.floor(Math.log10(raw));
   return [1, 2, 5, 10].map((m) => m * mag).find((x) => x >= raw);
 }
+
+/** Where the pointer rests on the chart, or null. */
+let hoverX = null;
 
 /** `complete`: every stock has a price. Without one, a total of the others would look like a sudden jump. */
 function drawChart(total, complete) {
@@ -493,8 +520,9 @@ function drawChart(total, complete) {
   if (!points.length) return;
 
   const el = box.firstElementChild, cross = $("cross"), tip = $("tip");
-  el.onpointermove = (e) => {
-    const px = e.clientX - el.getBoundingClientRect().left;
+  const point = (clientX) => {
+    hoverX = clientX;
+    const px = clientX - el.getBoundingClientRect().left;
     const p = points.reduce((a, b) => Math.abs(x(b.ts) - px) < Math.abs(x(a.ts) - px) ? b : a);
     cross.setAttribute("visibility", "visible");
     cross.firstElementChild.setAttribute("x1", x(p.ts)); cross.firstElementChild.setAttribute("x2", x(p.ts));
@@ -503,7 +531,10 @@ function drawChart(total, complete) {
     tip.textContent = `${signed(p.changeUsd)}, ${new Date(p.ts).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}`;
     tip.style.left = `${Math.max(0, Math.min(width - tip.offsetWidth, x(p.ts) - tip.offsetWidth / 2))}px`;
   };
-  el.onpointerleave = () => { cross.setAttribute("visibility", "hidden"); tip.hidden = true; };
+  el.onpointermove = (e) => point(e.clientX);
+  el.onpointerleave = () => { hoverX = null; cross.setAttribute("visibility", "hidden"); tip.hidden = true; };
+  // Still under the pointer after a refresh.
+  if (hoverX !== null) point(hoverX);
 }
 
 /* ---------- loading ---------- */
@@ -518,15 +549,21 @@ async function refresh() {
     if (mine !== refreshes) return;
     state = s; session = sess; ledger = trades; updatedAt = new Date();
     $("offline").hidden = true;
-    render();
+    if (pressed) drawAfterPress = true; else render();
     if (wasOpen !== undefined && wasOpen !== s.market.isOpen) void loadReport();
     window.dispatchEvent(new CustomEvent("gapguard:state", { detail: s }));
   } catch (err) {
     if (mine !== refreshes) return;
     $("offline").hidden = false;
+    // The browser's own words for this, such as "Failed to fetch", help nobody.
+    const away = err instanceof TypeError || err.name === "TimeoutError";
+    if (!updatedAt) {
+      put($("money").firstElementChild, "Not connected");
+      put($("headline"), "Your stocks couldn't be loaded");
+    }
     $("offlineText").textContent = updatedAt
       ? `Can't reach Afterbell, so these numbers are from ${updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Check that it's still running.`
-      : `Can't load your stocks: ${err.message}`;
+      : `${away ? "Can't reach Afterbell. Check that it's still running." : err.message} This page tries again every 10 seconds.`;
   } finally {
     if (mine === refreshes) answered = mine;
   }
@@ -551,9 +588,14 @@ drawer.addEventListener("click", (e) => { if (e.target === drawer) drawer.close(
 const dialog = $("dialog");
 /** Shows a dialog and calls onYes with its form when confirmed. */
 function ask(html, onYes, onNo) {
+  const opener = selectorOf(document.activeElement);
   dialog.innerHTML = `<form method="dialog">${html}</form>`;
   dialog.returnValue = "";
-  dialog.onclose = () => dialog.returnValue === "yes" ? act(onYes) : onNo?.();
+  dialog.onclose = () => {
+    // The browser returns focus by itself, unless a refresh has replaced the button since.
+    if (opener && (document.activeElement === document.body || dialog.contains(document.activeElement))) document.querySelector(opener)?.focus({ preventScroll: true });
+    return dialog.returnValue === "yes" ? act(onYes) : onNo?.();
+  };
   dialog.showModal();
 }
 const buttons = (yes, no = "Cancel") => `<div class="choices"><button class="main" value="yes">${yes}</button><button class="quiet" value="" formnovalidate>${no}</button></div>`;

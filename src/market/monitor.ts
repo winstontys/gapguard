@@ -1,7 +1,8 @@
-import { listAllHeldTickers, listHoldings, insertGapSnapshot } from "../portfolio/db.js";
+import { insertGapSnapshot, listAllHeldTickers, listHedgedTickers, listHedgeFillsBetween, listHoldings } from "../portfolio/db.js";
 import { getGapReading, type GapReading } from "./gap.js";
 import { getMarketState, formatCountdown, sessionOpenTs, type MarketState } from "./clock.js";
 import { markNoticed, wasNoticed } from "./notices.js";
+import { hedgePnlAt } from "./reconcileMath.js";
 import { reconcile } from "./reconcile.js";
 import { notifyUser } from "../alerts.js";
 import { formatReconciliation, pct, usd } from "../telegram/format.js";
@@ -14,6 +15,8 @@ import { forEachUser } from "../users/users.js";
 
 // The official open can take a few minutes to appear, and Yahoo occasionally rate-limits.
 const REPORT_ATTEMPTS = 30;
+/** After that it is tried on one check in this many, for as long as the market is open. */
+const THEN_EVERY = 10;
 /** After this many tries, a stock that still has no report no longer holds up the others. */
 const WAIT_FOR_ALL_ATTEMPTS = 10;
 
@@ -62,8 +65,9 @@ export function createGapMonitor(settingsStore: SettingsStore, deps: MonitorDeps
   async function sendReport(userId: number, tickers: string[], reopenTs: number): Promise<void> {
     const key = `${userId}:${reopenTs}`;
     const tries = reportTries.get(key) ?? 0;
-    if (tickers.length === 0 || tries >= REPORT_ATTEMPTS || wasNoticed(reopenTs, "report")) return;
+    if (tickers.length === 0 || wasNoticed(reopenTs, "report")) return;
     reportTries.set(key, tries + 1);
+    if (tries >= REPORT_ATTEMPTS && tries % THEN_EVERY !== 0) return;
     try {
       const results = await Promise.allSettled(tickers.map((t) => deps.report(t)));
       const ready = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
@@ -76,7 +80,18 @@ export function createGapMonitor(settingsStore: SettingsStore, deps: MonitorDeps
         markNoticed(reopenTs, "report");
       }
     } catch (err) {
-      logger.warn({ err, userId, attemptsLeft: REPORT_ATTEMPTS - tries - 1 }, "reconciliation report not ready, will retry");
+      logger.warn({ err, userId, tries: tries + 1 }, "reconciliation report not ready, will retry");
+    }
+  }
+
+  /** A price that can't be saved, on a full disk for example, is still good for an alert. */
+  function record(gap: GapReading): void {
+    try {
+      insertGapSnapshot(gap);
+      health.ok("database");
+    } catch (err) {
+      health.failed("database", err);
+      logger.error({ err, ticker: gap.xstockTicker }, "couldn't save a price");
     }
   }
 
@@ -88,8 +103,8 @@ export function createGapMonitor(settingsStore: SettingsStore, deps: MonitorDeps
     for (const ticker of listAllHeldTickers()) {
       try {
         const gap = await deps.gap(ticker);
-        insertGapSnapshot(gap);
         readings.set(ticker, gap);
+        record(gap);
       } catch (err) {
         logger.error({ err, ticker }, "gap check failed");
       }
@@ -100,7 +115,12 @@ export function createGapMonitor(settingsStore: SettingsStore, deps: MonitorDeps
       const tickersOf = (held: typeof holdings) => [...new Set(held.map((h) => h.xstockTicker))];
       if (!market.isOpen) return sendGapAlerts(tickersOf(holdings), market, readings);
       const reopenTs = sessionOpenTs(new Date());
-      await sendReport(userId, tickersOf(holdings.filter((h) => h.addedTs < reopenTs)), reopenTs);
+      // A stock that was removed since still belongs in it if its hedge was open.
+      const hedged = listHedgedTickers().filter((t) => {
+        const { netShares } = hedgePnlAt(listHedgeFillsBetween(t, 0, reopenTs), 1);
+        return netShares < -1e-6;
+      });
+      await sendReport(userId, [...new Set([...tickersOf(holdings.filter((h) => h.addedTs < reopenTs)), ...hedged])], reopenTs);
     });
   };
 }

@@ -92,6 +92,7 @@ Don't set it higher than needed. Visitors could then make up their address and g
 1. Stop Afterbell on your computer and run `npm run admin -- backup`. It prints where the file is.
 2. Copy that file to the server's `/data` folder.
 3. Stop the server's copy and run `gapguard restore /data/<file>`, then start it and run `gapguard owner <email>`.
+   If the shell only works while the app runs, use `restore-next` instead: see Backups.
 
 Your stocks, limits and history come along and belong to the owner. Broker sign-ins were encrypted with the key in
 your computer's `data/secret.key`. Either connect the broker again, or use that file's contents as `ENCRYPTION_KEY`.
@@ -108,8 +109,8 @@ gapguard restore /data/backups/gapguard-2026-12-25T03-00-00-000Z.sqlite
 ```
 
 With the setup in `deploy/`, that is `stop gapguard`, then `run --rm gapguard restore <file>`, then `start gapguard`.
-The database it replaces is kept beside it. A host whose shell only works while the app runs can't do this from the
-shell: set the start command to `gapguard restore <file>` for one start, and then set it back.
+The database it replaces is kept beside it. On a host whose shell only works while the app runs, such as Render, run
+`gapguard restore-next <file>` in that shell and then restart the app. It restores the file once, as it starts.
 
 Copies from upgrades and restores are deleted after as many days as `BACKUPS_KEPT`, or 14 if that is 0. When someone deletes their account it is
 gone from the app at once, and from the backups as they are replaced.

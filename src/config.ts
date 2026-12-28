@@ -9,6 +9,7 @@ const secureUrl = z
   .string()
   .url()
   .refine((value) => {
+    if (!URL.canParse(value)) return false;
     const { protocol, hostname } = new URL(value);
     return protocol === "https:" || (protocol === "http:" && LOCAL_HOSTS.includes(hostname));
   }, "must be an https:// address");
@@ -86,7 +87,7 @@ const envSchema = z
     // Alert when a further rise of this many percent in the shorted xStock would liquidate the loan.
     LIQUIDATION_WARN_BUFFER_PCT: z.coerce.number().positive().default(25),
     LIQUIDATION_URGENT_BUFFER_PCT: z.coerce.number().positive().default(10),
-    LOG_LEVEL: z.string().default("info"),
+    LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).default("info"),
   })
   // A key in a file has no limits and asks nobody, so it must never reach real money.
   .refine((env) => !env.TEST_WALLET || isLocal(env.SOLANA_RPC_URL), {

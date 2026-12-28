@@ -27,13 +27,17 @@ import { readLiquidationRisk, trackedXStocks } from "../hedge/safety.js";
 import { USDC_MINT } from "../hedge/jupiter.js";
 import { getRawTokenBalance, getSolBalance } from "../wallet/balances.js";
 import { PublicKey } from "@solana/web3.js";
-import { escapeMd, formatReconciliation, pct, signedUsd, usd } from "./format.js";
+import { escapeMd, formatReconciliation, pct, signedUsd, splitMessage, usd } from "./format.js";
 import { logger } from "../logger.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+async function replyLong(ctx: Context, text: string, markdown = true): Promise<void> {
+  for (const part of splitMessage(text)) await ctx.reply(part, markdown ? { parse_mode: "Markdown" } : {});
 }
 
 function describeHedge(o: HedgeOutcome): string {
@@ -89,7 +93,10 @@ export function registerCommands(settingsStore: SettingsStore, protection: () =>
   const bot = getBot();
 
   bot.command("start", (ctx) =>
-    ctx.reply(
+    // Not moved by the code alone: a link from someone else could then send this person's alerts to their account.
+    config.HOSTED && ctx.match.trim() !== ""
+      ? ctx.reply("This chat is already linked to an account. To move it, disconnect Telegram in that account first, then send the code again.")
+      : ctx.reply(
       [
         "*Afterbell* — protects your real stock portfolio during the hours your broker is closed but the xStock market isn't.",
         `Mode: ${config.RUN_MODE}`,
@@ -142,7 +149,7 @@ export function registerCommands(settingsStore: SettingsStore, protection: () =>
     if (holdings.length === 0) {
       return ctx.reply("No holdings tracked yet. Add one: /holdings add AAPL 100");
     }
-    return ctx.reply(holdings.map((h) => `#${h.id}  ${h.shares} sh ${h.ticker} (${h.xstockTicker})${h.account ? ` from ${h.account}` : ""}`).join("\n"));
+    return replyLong(ctx, holdings.map((h) => `#${h.id}  ${h.shares} sh ${h.ticker} (${h.xstockTicker})${h.account ? ` from ${h.account}` : ""}`).join("\n"), false);
   });
 
   bot.command("status", async (ctx) => {
@@ -191,7 +198,7 @@ export function registerCommands(settingsStore: SettingsStore, protection: () =>
       `*Paused:* ${s.paused ? "yes (kill switch active)" : "no"}`
     );
 
-    return ctx.reply(lines.join("\n"), { parse_mode: "Markdown" });
+    return replyLong(ctx, lines.join("\n"));
   });
 
   async function handleHedge(ctx: CommandContext<Context>, side: HedgeSide): Promise<void> {
@@ -298,7 +305,7 @@ export function registerCommands(settingsStore: SettingsStore, protection: () =>
         sections.push(`*${ticker}* — report unavailable: ${escapeMd(errMessage(err))}`);
       }
     }
-    return ctx.reply(sections.join("\n\n"), { parse_mode: "Markdown" });
+    return replyLong(ctx, sections.join("\n\n"));
   });
 
   bot.command("wallet", async (ctx) => {
