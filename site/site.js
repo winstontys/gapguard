@@ -74,93 +74,123 @@
     row.appendChild(td);
   }
 
-  fetch("data/closes.json", { cache: "no-cache" })
-    .then(function (r) {
-      if (!r.ok) throw new Error("closes " + r.status);
-      return r.json();
-    })
-    .then(function (data) {
-      var age = Date.now() - Date.parse(data.generatedAt);
-      if (!(age <= MAX_CLOSE_AGE_MS)) {
-        setStatus("Closing prices are out of date", "");
-        message("Gaps are hidden until the daily closing prices update, because they would be wrong.");
-        metaEl.textContent = "Closing prices last updated " + String(data.generatedAt).slice(0, 10) + ".";
-        return null;
-      }
-      var mints = data.tickers.map(function (t) { return t.mint; });
-      return fetch(JUPITER + "?ids=" + encodeURIComponent(mints.join(",")))
-        .then(function (r) {
-          if (!r.ok) throw new Error("Jupiter " + r.status);
-          return r.json();
-        })
-        .then(function (prices) { return { data: data, prices: prices }; });
-    })
-    .then(function (res) {
-      if (!res) return;
-      var data = res.data;
-      var prices = res.prices;
+  var EVERY_MS = 60000;
+  var GIVE_UP_MS = 20000;
+  var busy = false, showAll = false, pricedAt = null, triedAt = 0;
 
-      var now = etNow(new Date());
-      var isTradingDay = (data.tradingDays || []).indexOf(now.date) !== -1;
-      var inSession = now.mins >= 570 && now.mins < closeMins(now.date); // from 09:30 ET
-      var open = isTradingDay && inSession;
-      // The daily update lands hours after the close. Until then the file still holds the close before it.
-      var lastClose = data.tickers.reduce(function (d, t) { return t.closeDate > d ? t.closeDate : d; }, "");
-      var missing = (data.tradingDays || []).some(function (d) {
-        return d > lastClose && (d < now.date || (d === now.date && now.mins >= closeMins(d)));
-      });
-      var lastCloseDay = new Date(lastClose + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" });
-      setStatus(
-        missing ? "The latest closing prices aren't in yet, so this compares with the close on " + lastCloseDay :
-        open ? "The market is open, so you can trade these as usual" : "The market is closed. This is what has moved since",
-        open ? "is-open" : "is-shut"
-      );
+  function clock(d) {
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
 
-      var rows = [];
-      data.tickers.forEach(function (t) {
-        var p = prices[t.mint];
-        if (!p || !isFinite(p.usdPrice) || p.usdPrice <= 0) return;
-        rows.push({
-          sym: t.underlying,
-          close: t.close,
-          live: p.usdPrice,
-          gap: ((p.usdPrice - t.close) / t.close) * 100,
-          closeDate: t.closeDate
+  function load() {
+    if (busy) return;
+    busy = true;
+    triedAt = Date.now();
+    fetch("data/closes.json", { cache: "no-cache", signal: AbortSignal.timeout(GIVE_UP_MS) })
+      .then(function (r) {
+        if (!r.ok) throw new Error("closes " + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        var age = Date.now() - Date.parse(data.generatedAt);
+        if (!(age <= MAX_CLOSE_AGE_MS)) {
+          setStatus("Closing prices are out of date", "");
+          pricedAt = null;
+          message("Gaps are hidden until the daily closing prices update, because they would be wrong.");
+          metaEl.textContent = "Closing prices last updated " + String(data.generatedAt).slice(0, 10) + ".";
+          return null;
+        }
+        var mints = data.tickers.map(function (t) { return t.mint; });
+        return fetch(JUPITER + "?ids=" + encodeURIComponent(mints.join(",")), { signal: AbortSignal.timeout(GIVE_UP_MS) })
+          .then(function (r) {
+            if (!r.ok) throw new Error("Jupiter " + r.status);
+            return r.json();
+          })
+          .then(function (prices) { return { data: data, prices: prices }; });
+      })
+      .then(function (res) {
+        if (!res) return;
+        var data = res.data;
+        var prices = res.prices;
+
+        var now = etNow(new Date());
+        var isTradingDay = (data.tradingDays || []).indexOf(now.date) !== -1;
+        var inSession = now.mins >= 570 && now.mins < closeMins(now.date); // from 09:30 ET
+        var open = isTradingDay && inSession;
+        // The daily update lands hours after the close. Until then the file still holds the close before it.
+        var lastClose = data.tickers.reduce(function (d, t) { return t.closeDate > d ? t.closeDate : d; }, "");
+        var missing = (data.tradingDays || []).some(function (d) {
+          return d > lastClose && (d < now.date || (d === now.date && now.mins >= closeMins(d)));
         });
-      });
+        var lastCloseDay = new Date(lastClose + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" });
+        setStatus(
+          missing ? "The latest closing prices aren't in yet, so this compares with the close on " + lastCloseDay :
+          open ? "The market is open, so you can trade these as usual" : "The market is closed. This is what has moved since",
+          open ? "is-open" : "is-shut"
+        );
 
-      if (!rows.length) { message("No prices came back just now. Reload the page to try again."); return; }
-      rows.sort(function (a, b) { return Math.abs(b.gap) - Math.abs(a.gap); });
+        var rows = [];
+        data.tickers.forEach(function (t) {
+          var p = prices[t.mint];
+          if (!p || !isFinite(p.usdPrice) || p.usdPrice <= 0) return;
+          rows.push({
+            sym: t.underlying,
+            close: t.close,
+            live: p.usdPrice,
+            gap: ((p.usdPrice - t.close) / t.close) * 100,
+            closeDate: t.closeDate
+          });
+        });
 
-      bodyEl.replaceChildren();
-      var SHOWN = 8;
-      rows.forEach(function (r, i) {
-        var tr = document.createElement("tr");
-        tr.hidden = i >= SHOWN;
-        cell(tr, r.sym);
-        cell(tr, "$" + r.close.toFixed(2));
-        cell(tr, "$" + r.live.toFixed(2));
-        cell(tr, (r.gap >= 0 ? "+" : "−") + Math.abs(r.gap).toFixed(2) + "%", r.gap >= 0 ? "pos" : "neg");
-        bodyEl.appendChild(tr);
-      });
+        if (!rows.length) throw new Error("no prices came back");
+        rows.sort(function (a, b) { return Math.abs(b.gap) - Math.abs(a.gap); });
 
-      var allEl = document.getElementById("monAll");
-      allEl.hidden = rows.length <= SHOWN;
-      allEl.textContent = "Show all " + rows.length + " stocks";
-      allEl.onclick = function () {
-        Array.prototype.forEach.call(bodyEl.rows, function (tr) { tr.hidden = false; });
-        allEl.hidden = true;
-      };
+        bodyEl.replaceChildren();
+        var SHOWN = 8;
+        rows.forEach(function (r, i) {
+          var tr = document.createElement("tr");
+          tr.hidden = !showAll && i >= SHOWN;
+          cell(tr, r.sym);
+          cell(tr, "$" + r.close.toFixed(2));
+          cell(tr, "$" + r.live.toFixed(2));
+          cell(tr, (r.gap >= 0 ? "+" : "−") + Math.abs(r.gap).toFixed(2) + "%", r.gap >= 0 ? "pos" : "neg");
+          bodyEl.appendChild(tr);
+        });
 
-      metaEl.textContent =
-        "Closing prices from " + rows[0].closeDate + ", live prices from Jupiter. Largest moves first. " +
-        rows.length + " of " + data.tickers.length + " stocks have a price right now.";
-    })
-    .catch(function (err) {
-      setStatus("Live data unavailable here", "");
-      message(
-        "The price feed can't be reached right now. Reload the page to try again. (" + (err && err.message ? err.message : err) + ")"
-      );
-      metaEl.textContent = "";
-    });
+        var allEl = document.getElementById("monAll");
+        allEl.hidden = showAll || rows.length <= SHOWN;
+        allEl.textContent = "Show all " + rows.length + " stocks";
+        allEl.onclick = function () {
+          showAll = true;
+          Array.prototype.forEach.call(bodyEl.rows, function (tr) { tr.hidden = false; });
+          allEl.hidden = true;
+        };
+
+        pricedAt = new Date();
+        metaEl.textContent =
+          "Closing prices from " + rows[0].closeDate + ", live prices from Jupiter at " + clock(pricedAt) + ", updated every minute. Largest moves first. " +
+          rows.length + " of " + data.tickers.length + " stocks have a price right now.";
+      })
+      .catch(function (err) {
+        // Prices already on the page stay, with their time, until newer ones arrive.
+        if (pricedAt) {
+          setStatus("These prices are from " + clock(pricedAt) + ". Trying again every minute", "");
+          return;
+        }
+        setStatus("Live data unavailable here", "");
+        message(
+          "The price feed can't be reached right now. This page tries again every minute. (" + (err && err.message ? err.message : err) + ")"
+        );
+        metaEl.textContent = "";
+      })
+      .then(function () { busy = false; });
+  }
+
+  // Only while someone is looking, and at once when they come back to the page.
+  function loadIfDue() {
+    if (!document.hidden && Date.now() - triedAt >= EVERY_MS) load();
+  }
+  load();
+  setInterval(loadIfDue, 5000);
+  document.addEventListener("visibilitychange", loadIfDue);
 })();
