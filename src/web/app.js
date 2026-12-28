@@ -192,15 +192,19 @@ function nightLine(risk, asked) {
 }
 
 function renderStocks(s, stocks) {
-  $("stocksTotal").textContent = `${usd(s.totalExposure, 0)} at the close`;
-  put($("stocks"), stocks.sort((a, b) => (a.change ?? Infinity) - (b.change ?? Infinity)).map((g) => {
+  const priced = stocks.length > 0 && stocks.every((g) => known(g.livePrice));
+  $("stocksTotal").textContent = priced ? `${usd(stocks.reduce((sum, g) => sum + g.shares * g.livePrice, 0), 0)} now` : `${usd(s.totalExposure, 0)} at the close`;
+  $("pricesAt").hidden = !stocks.some((g) => known(g.livePrice));
+  $("pricesAt").textContent = `Prices checked at ${updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}. They come from tokens that track these stocks, so they can differ a little from your broker's.`;
+  // By size at the close, so rows don't swap places under the pointer as prices move.
+  put($("stocks"), stocks.sort((a, b) => b.exposure - a.exposure || a.ticker.localeCompare(b.ticker)).map((g) => {
     const status = g.protection?.status;
     const risk = g.protection?.risk, asked = status === "proposed";
     const label = (status === "protected" && g.protection.note) || (status === "watching" && risk ? "" : STATUS[status]);
     const canHedge = !g.error && status !== "unavailable" && status !== "proposed" && status !== "planned" && !s.limits.paused;
     return `<li class="stock" data-row="${esc(g.ticker)}">
       <div><b>${esc(g.ticker)}</b>${label ? `<div class="small ${status === "protected" ? "gain" : "soft"}">${esc(label)}</div>` : ""}
-        <div class="soft small">${shares(g.shares)}${g.exposure ? `, ${usd(g.exposure, 0)}` : ""}</div>
+        <div class="soft small">${shares(g.shares)}${known(g.livePrice) ? ` at ${usd(g.livePrice)}` : g.exposure ? `, ${usd(g.exposure, 0)}` : ""}</div>
         ${risk && nightLine(risk, asked) ? `<div class="soft small">${nightLine(risk, asked)}</div>` : ""}</div>
       <div class="right">${known(g.change) ? `<span class="${tone(g.change)}">${signed(g.change)}</span><div class="soft small">${pct(g.gapPct)}</div>` : `<span class="soft">No price</span>`}</div>
       <div class="right act">${canHedge ? `<button data-hedge="${esc(g.ticker)}" aria-label="Hedge ${esc(g.ticker)}">Hedge</button>` : ""}</div>
@@ -728,4 +732,6 @@ document.body.classList.add("boot");
 setTimeout(() => document.body.classList.remove("boot"), 2200);
 refresh().then(() => { if (session?.loading) setTimeout(refresh, 8000); });
 loadReport();
-setInterval(refresh, 20000);
+// The server asks for new prices at most every 10 seconds, so asking it more often shows nothing new.
+setInterval(() => { if (!document.hidden) refresh(); }, 10_000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
