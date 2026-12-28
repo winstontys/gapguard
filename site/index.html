@@ -111,8 +111,8 @@ label { display: block; font-weight: 600; font-size: 13.5px; } label > input, la
     <div>
       <span class="lbl">Summary</span>
       <h1>The stock market is closed <span class="ul">135 hours</span> a week. Solana isn't.</h1>
-      <p class="standfirst">Tokens that follow US stocks keep trading while the market is shut. Afterbell reads those prices, shows what your stocks may open at, and can hedge the nights that look risky.</p>
-      <div class="go"><a class="button main" href="#run">Run it on your computer</a><a class="button" href="#live">See the live gaps</a></div>
+      <p class="standfirst">Own US stocks? Tokens that follow them keep trading on Solana while the market is shut. Afterbell reads those prices and shows where your stocks may open. It can also practise a hedge: a side bet that gains if your stock falls, like insurance. Hedges are simulated, so no money moves.</p>
+      <div class="go"><a class="button main" href="#live">See the live gaps</a><a class="button" href="#run">Install it (needs a terminal)</a></div>
     </div>
     <div>
       <span class="lbl">Exhibit A: one week in New York</span>
@@ -121,7 +121,7 @@ label { display: block; font-weight: 600; font-size: 13.5px; } label > input, la
       <div class="tally">
         <div><b>32</b><span>hours you can trade as usual</span></div>
         <div><b>135</b><span>hours the market is closed</span></div>
-        <div><b>80%</b><span>of openings called in the right direction</span></div>
+        <div><b>92%</b><span>of openings called right, half an hour before</span></div>
         <div><b>252</b><span>nights and weekends measured</span></div>
       </div>
     </div>
@@ -197,18 +197,18 @@ label { display: block; font-weight: 600; font-size: 13.5px; } label > input, la
     <div class="lbl">Price test</div>
     <div>
       <h2>Do overnight prices predict the open?</h2>
-      <p>They called the direction right 80% of the time. They are only roughly right about the size: the usual miss is two thirds of the gap itself. The table compares them with <strong>assuming no gap at all</strong>.</p>
+      <p>Half an hour before the open, they had the direction right 92% of the time, and the usual miss was about a third of the gap. <strong>Eight hours before, it was 79%</strong>, with a miss of 1.02 points. The table compares the later price with assuming no gap at all.</p>
       <div class="tbl"><table>
         <thead><tr><th scope="col" class="lbl">Stock</th><th scope="col" class="lbl">Average miss</th><th scope="col" class="lbl">Assuming no gap</th><th scope="col" class="lbl">Direction right</th></tr></thead>
         <tbody>
-          <tr><td>SPY</td><td>0.45 pts</td><td>0.56 pts</td><td>40 of 56</td></tr>
-          <tr><td>QQQ</td><td>0.59 pts</td><td>0.98 pts</td><td>51 of 61</td></tr>
-          <tr><td>NVDA</td><td>1.31 pts</td><td>2.68 pts</td><td>51 of 60</td></tr>
-          <tr><td>TSLA</td><td>1.51 pts</td><td>1.67 pts</td><td>49 of 61</td></tr>
-          <tr class="sum"><td>All</td><td>0.97 pts</td><td>1.47 pts</td><td>191 of 238</td></tr>
+          <tr><td>SPY</td><td>0.37 pts</td><td>0.56 pts</td><td>47 of 56</td></tr>
+          <tr><td>QQQ</td><td>0.39 pts</td><td>0.98 pts</td><td>58 of 61</td></tr>
+          <tr><td>NVDA</td><td>0.81 pts</td><td>2.68 pts</td><td>55 of 60</td></tr>
+          <tr><td>TSLA</td><td>0.46 pts</td><td>1.67 pts</td><td>58 of 61</td></tr>
+          <tr class="sum"><td>All</td><td>0.51 pts</td><td>1.47 pts</td><td>218 of 238</td></tr>
         </tbody>
       </table></div>
-      <p class="fn">252 closed periods over 3 months to December 24, 2026, in percentage points. TSLA is the weakest: in the three months to September 2026 it did worse than assuming no gap.</p>
+      <p class="fn">252 closed periods over 3 months to December 28, 2026, in percentage points. Direction leaves out gaps under 0.1%. Corrected on December 29: this page used to say 80%, because the test read the price about half an hour after the open instead of before it.</p>
     </div>
   </section>
 
@@ -235,7 +235,7 @@ label { display: block; font-weight: 600; font-size: 13.5px; } label > input, la
           <tr><td>QQQ</td><td>$5.71</td><td>$307</td><td>$1,460</td></tr>
         </tbody>
       </table></div>
-      <p class="fn">Estimated from quotes on December 24, 2026, not real trades, and before what the hedge itself gains or loses. <a href="https://github.com/winstontys/gapguard/blob/main/research/README.md">Read the full test and its weaknesses</a></p>
+      <p class="fn">Estimated from quotes on December 24, 2026, not real trades, and before what the hedge itself gains or loses. A real hedge would also lock up about 4 to 6 times its size in digital dollars (USDC), and give up overnight rises, which these stocks had on average. The starting limit is $100 per hedge: on a $5,000 holding that covers 2%, so the effect would be far smaller than in the first table. <a href="https://github.com/winstontys/gapguard/blob/main/research/README.md">Read the full test and its weaknesses</a></p>
     </div>
   </section>
 
@@ -260,7 +260,8 @@ label { display: block; font-weight: 600; font-size: 13.5px; } label > input, la
       <p>Practice mode uses live prices and simulated hedges, so you can try the whole thing without connecting or funding anything. You need Node.js 22.12 or newer.</p>
 <pre tabindex="0" aria-label="Setup commands">git clone https://github.com/winstontys/gapguard
 cd gapguard
-npm install &amp;&amp; cp .env.example .env
+npm install
+cp .env.example .env
 npm run dev
 
 # then open http://127.0.0.1:8788</pre>
@@ -269,6 +270,8 @@ npm run dev
   </section>
 </main>
 
+  <p class="fn" id="privacy">Practice software, not financial advice. Afterbell is not a broker or an adviser. It is independent, and not affiliated with or endorsed by the companies, funds, brokers, wallets or token issuers named here. Names belong to their owners.</p>
+  <p class="fn" style="margin-bottom:20px">Privacy: this page sets no cookies and has no analytics. GitHub hosts it and Jupiter supplies the prices, so both can see your IP address. If you install Afterbell, what you own is stored on your computer. It contacts price services, and any broker service you connect.</p>
   <footer class="colophon lbl">
     <span>Afterbell, MIT licensed</span>
     <span><a href="https://x.com/Afterbellsol">Follow on X</a> &nbsp; <a href="https://github.com/winstontys/gapguard">Source code</a> &nbsp; <a href="https://github.com/winstontys/gapguard/issues">Report a problem</a> &nbsp; <a href="https://github.com/winstontys/gapguard/blob/main/LICENSE">License</a></span>
