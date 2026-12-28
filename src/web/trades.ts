@@ -132,5 +132,5 @@ export async function tradesView(limit = 50): Promise<{ trades: Trade[]; practic
     })
   );
   const trades = buildTrades(rows, (ticker) => prices.get(ticker) ?? null);
-  return { trades: trades.slice(0, limit), practice: totals(trades, true), real: totals(trades, false) };
+  return { trades: [...trades.filter((t) => t.status === "open"), ...trades.filter((t) => t.status !== "open").slice(0, limit)].sort((a, b) => (b.closedTs ?? b.openedTs) - (a.closedTs ?? a.openedTs)), practice: totals(trades, true), real: totals(trades, false) };
 }

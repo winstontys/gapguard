@@ -9,10 +9,13 @@ import { logger } from "../logger.js";
 import { health } from "../ops/health.js";
 import type { SettingsStore } from "../settings.js";
 import { config } from "../config.js";
+import { resolveUnderlying } from "../xstocks/underlying.js";
 import { forEachUser } from "../users/users.js";
 
 // The official open can take a few minutes to appear, and Yahoo occasionally rate-limits.
 const REPORT_ATTEMPTS = 30;
+/** After this many tries, a stock that still has no report no longer holds up the others. */
+const WAIT_FOR_ALL_ATTEMPTS = 10;
 
 export interface MonitorDeps {
   market: () => MarketState;
@@ -62,8 +65,14 @@ export function createGapMonitor(settingsStore: SettingsStore, deps: MonitorDeps
     if (tickers.length === 0 || tries >= REPORT_ATTEMPTS || wasNoticed(reopenTs, "report")) return;
     reportTries.set(key, tries + 1);
     try {
-      const reports = await Promise.all(tickers.map((t) => deps.report(t)));
-      if (await deps.notify(["*Market's open — here's what happened while it was closed*", ...reports.map(formatReconciliation)].join("\n\n"), "report")) {
+      const results = await Promise.allSettled(tickers.map((t) => deps.report(t)));
+      const ready = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      const failed = results.find((r) => r.status === "rejected");
+      if (failed && (ready.length === 0 || tries + 1 < WAIT_FOR_ALL_ATTEMPTS)) throw failed.reason;
+      const missing = tickers.filter((_, i) => results[i]!.status === "rejected").map((t) => resolveUnderlying(t) ?? t);
+      const lines = ["*Market's open — here's what happened while it was closed*", ...ready.map(formatReconciliation)];
+      if (missing.length > 0) lines.push(`No report for ${missing.join(", ")}: the prices couldn't be read.`);
+      if (await deps.notify(lines.join("\n\n"), "report")) {
         markNoticed(reopenTs, "report");
       }
     } catch (err) {

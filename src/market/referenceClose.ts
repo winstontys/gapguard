@@ -1,13 +1,15 @@
 import { fetchPatiently, shareFor } from "./http.js";
 import { logger } from "../logger.js";
 import { health } from "../ops/health.js";
-import { isMarketOpen } from "./clock.js";
+import { closedSession, isMarketOpen } from "./clock.js";
 
 export interface ReferenceClose {
   ticker: string;
   closePrice: number;
   /** Trading-session date (YYYY-MM-DD, America/New_York) this price belongs to. */
   closeDate: string;
+  /** The last close that is final, which is what a stock's move is measured from. While the market is open that is the session before. Null if Yahoo left it out. */
+  lastClose: { price: number; date: string } | null;
   fetchedAt: Date;
 }
 
@@ -23,11 +25,15 @@ export interface DailyBar {
 }
 
 const CHART_BASE_URL = "https://query2.finance.yahoo.com/v8/finance/chart";
-const CACHE_TTL_MS = 15 * 60 * 1000; // a settled daily close doesn't change more often than this
+const SETTLED_TTL_MS = 15 * 60 * 1000; // a settled daily close doesn't change more often than this
+/** While the market trades, and until the closing auction has settled, the price still moves. */
+const MOVING_TTL_MS = 60 * 1000;
+const SETTLES_WITHIN_MS = 30 * 60 * 1000;
 
 interface CacheEntry {
   value: ReferenceClose;
   marketOpenAtFetch: boolean;
+  tradedAt: number;
 }
 
 const cache = new Map<string, CacheEntry>();
@@ -83,6 +89,14 @@ async function requestDailyChart(ticker: string, range: string): Promise<YahooCh
   return result;
 }
 
+function closeBefore(result: YahooChartResult, date: string): ReferenceClose["lastClose"] {
+  const closes = result.indicators?.quote?.[0]?.close ?? [];
+  return (result.timestamp ?? [])
+    .map((t, i) => ({ price: closes[i] ?? 0, date: nyDateFormatter.format(new Date(t * 1000)) }))
+    .filter((c) => c.price > 0 && c.date < date)
+    .at(-1) ?? null;
+}
+
 /**
  * Most recent regular-session price for a real, publicly-listed US ticker,
  * from Yahoo Finance's unofficial (but free, no-key) chart endpoint. This is
@@ -100,25 +114,34 @@ export async function getReferenceClose(ticker: string): Promise<ReferenceClose>
   if (
     cached &&
     cached.marketOpenAtFetch === marketOpen &&
-    Date.now() - cached.value.fetchedAt.getTime() < CACHE_TTL_MS
+    Date.now() - cached.value.fetchedAt.getTime() < (Date.now() - cached.tradedAt < SETTLES_WITHIN_MS ? MOVING_TTL_MS : SETTLED_TTL_MS)
   ) {
     return cached.value;
   }
 
-  const result = await fetchDailyChart(ticker, "5d");
+  let result: YahooChartResult;
+  try {
+    result = await fetchDailyChart(ticker, "5d");
+  } catch (err) {
+    // A close read since the market shut is still the last close, however old the reading is.
+    if (cached && !marketOpen && !cached.marketOpenAtFetch && cached.value.fetchedAt.getTime() >= closedSession(Date.now()).closeAt) return cached.value;
+    throw err;
+  }
   const price = result.meta.regularMarketPrice;
   const timeSec = result.meta.regularMarketTime;
   if (price === undefined || timeSec === undefined) {
     throw new Error(`Yahoo Finance returned no regular-market price for ${ticker}`);
   }
 
+  const closeDate = nyDateFormatter.format(new Date(timeSec * 1000));
   const value: ReferenceClose = {
     ticker,
     closePrice: price,
-    closeDate: nyDateFormatter.format(new Date(timeSec * 1000)),
+    closeDate,
+    lastClose: marketOpen && closeDate === nyDateFormatter.format(new Date()) ? closeBefore(result, closeDate) : { price, date: closeDate },
     fetchedAt: new Date(),
   };
-  cache.set(ticker, { value, marketOpenAtFetch: marketOpen });
+  cache.set(ticker, { value, marketOpenAtFetch: marketOpen, tradedAt: timeSec * 1000 });
   logger.debug({ ticker, value }, "fetched reference close");
   return value;
 }

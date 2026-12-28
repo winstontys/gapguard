@@ -29,7 +29,8 @@ async function api(path, body) {
   // X-Gap-Guard forces a CORS preflight, so another site in this browser can't POST here.
   const res = await fetch(path, body
     ? { method: "POST", headers: { "Content-Type": "application/json", "X-Gap-Guard": "1" }, body: JSON.stringify(body) }
-    : undefined);
+    // Longer than the server waits for a price, so one stuck request can't freeze the page for good.
+    : { signal: AbortSignal.timeout(25_000) });
   const json = await res.json().catch(() => ({}));
   // Only on a hosted copy: signed out, or a change that needs the password typed again.
   if (res.status === 401) location.replace("/login");
@@ -61,6 +62,12 @@ async function act(fn) {
 
 /* ---------- rendering ---------- */
 
+/** What a stock has done since its last final close, in dollars and percent. */
+function moved(g) {
+  if (!known(g.livePrice) || !known(g.lastClose)) return { change: null, movePct: null };
+  return { change: g.shares * (g.livePrice - g.lastClose), movePct: ((g.livePrice - g.lastClose) / g.lastClose) * 100 };
+}
+
 /** One entry per stock, however many accounts hold it. */
 function groupStocks(holdings) {
   const byTicker = new Map();
@@ -72,7 +79,7 @@ function groupStocks(holdings) {
     if (h.account) g.accounts.push(h.account);
     byTicker.set(h.ticker, g);
   }
-  return [...byTicker.values()].map((g) => ({ ...g, change: known(g.gapPct) ? (g.exposure * g.gapPct) / 100 : null }));
+  return [...byTicker.values()].map((g) => ({ ...g, ...moved(g) }));
 }
 
 function render() {
@@ -100,12 +107,12 @@ function render() {
   renderCore(s, stocks, total);
   renderStocks(s, stocks);
   renderGuard(s, stocks);
-  renderOpenHedges(s);
+  renderOpenHedges(s, stocks);
   renderPermission(s);
   renderAccounts(s);
   renderTrades();
   // Last, because an open question or hedge changes how wide it is.
-  drawChart(total);
+  drawChart(total, stocks.every((g) => known(g.change)));
 
   if ($("tickerList").options.length !== s.supportedTickers.length) {
     $("tickerList").innerHTML = s.supportedTickers.map((t) => `<option>${esc(t)}</option>`).join("");
@@ -206,7 +213,7 @@ function renderStocks(s, stocks) {
       <div><b>${esc(g.ticker)}</b>${label ? `<div class="small ${status === "protected" ? "gain" : "soft"}">${esc(label)}</div>` : ""}
         <div class="soft small">${shares(g.shares)}${known(g.livePrice) ? ` at ${usd(g.livePrice)}` : g.exposure ? `, ${usd(g.exposure, 0)}` : ""}</div>
         ${risk && nightLine(risk, asked) ? `<div class="soft small">${nightLine(risk, asked)}</div>` : ""}</div>
-      <div class="right">${known(g.change) ? `<span class="${tone(g.change)}">${signed(g.change)}</span><div class="soft small">${pct(g.gapPct)}</div>` : `<span class="soft">No price</span>`}</div>
+      <div class="right">${known(g.change) ? `<span class="${tone(g.change)}">${signed(g.change)}</span><div class="soft small">${pct(g.movePct)}${s.market.isOpen ? " today" : ""}</div>` : `<span class="soft">${known(g.livePrice) ? "No change yet" : "No price"}</span>`}</div>
       <div class="right act">${canHedge ? `<button data-hedge="${esc(g.ticker)}" aria-label="Hedge ${esc(g.ticker)}">Hedge</button>` : ""}</div>
       ${risk?.results && !g.error && !(asked && resultsTonight(risk)) ? `<div class="row-note small soft">${resultsTonight(risk) ? "Risky night. " : ""}${esc(risk.results.note)}</div>` : ""}
       ${g.error ? `<div class="row-note small loss">${esc(g.error)}</div>` : ""}
@@ -214,12 +221,20 @@ function renderStocks(s, stocks) {
   }).join(""));
 }
 
-function renderOpenHedges(s) {
+/** Where a hedge started and how much of the holding it covers, because a small one barely moves. */
+function hedgeDetail(p, stocks) {
+  if (!known(p.openPrice) || !known(p.price)) return "";
+  const held = stocks.find((g) => g.xstockTicker === p.ticker);
+  return `<div class="soft small">${esc(stockName(p.ticker))} was ${usd(p.openPrice)}, now ${usd(p.price)}</div>
+    <div class="soft small">${held && known(held.livePrice) ? `Covers ${coverage(p.qty, held.shares)} of your shares. ` : ""}Each $1 move changes it by ${usd(p.qty)}</div>`;
+}
+
+function renderOpenHedges(s, stocks) {
   const sh = s.shorts;
   $("hedgesSection").hidden = !sh.error && sh.positions.length === 0;
   let html = sh.error ? `<p class="loss">Your open hedges couldn't be loaded: ${esc(sh.error)}</p>` : "";
-  html += `<ul class="list">${sh.positions.map((p) => `<li class="plain">
-    <div><b>${esc(stockName(p.ticker))}</b><div class="soft small">${p.usd === null ? "No price" : `${usd(p.usd)} hedged`}${practice() ? ", practice" : ""}</div></div>
+  html += `<ul class="list">${sh.positions.map((p) => `<li class="plain" style="align-items:start">
+    <div><b>${esc(stockName(p.ticker))}</b><div class="soft small">${p.usd === null ? "No price" : `${usd(p.usd)} hedged`}${practice() ? ", practice" : ""}</div>${hedgeDetail(p, stocks)}</div>
     <div class="right">${known(p.pnlUsd) ? `<span class="${tone(p.pnlUsd)}">${signed(p.pnlUsd)}</span><div class="soft small">so far</div>` : ""}</div>
     <div class="right act"><button data-unwind="${esc(p.ticker)}">Close hedge</button></div>
   </li>`).join("")}</ul>`;
@@ -344,7 +359,7 @@ function renderGuard(s, stocks) {
   } else if (proposals.length) {
     now = `Will hedge ${names(proposals.map((p) => p.ticker))} at the close`; stage = 2;
   } else if (s.shorts.error) {
-    now = "Can't read your open hedges right now"; why = "It tries again every 20 seconds.";
+    now = "Can't read your open hedges right now"; why = "It tries again every 10 seconds.";
   } else if (holding.length) {
     const openTrades = holding.map((p) => ledger?.trades.filter((t) => t.status === "open" && t.xstockTicker.toUpperCase() === p.ticker.toUpperCase()) ?? []);
     const unknown = openTrades.some((list) => list.length === 0), byHand = openTrades.flat().some((t) => t.openedBy !== "auto" && t.openedBy !== "approved");
@@ -427,7 +442,8 @@ function niceStep(range) {
   return [1, 2, 5, 10].map((m) => m * mag).find((x) => x >= raw);
 }
 
-function drawChart(total) {
+/** `complete`: every stock has a price. Without one, a total of the others would look like a sudden jump. */
+function drawChart(total, complete) {
   const box = $("chart");
   const show = session && !state.market.isOpen && state.holdings.length > 0;
   box.hidden = !show;
@@ -435,7 +451,7 @@ function drawChart(total) {
 
   const width = box.clientWidth - parseFloat(getComputedStyle(box).paddingRight) || 600, height = width < 520 ? 190 : 210;
   const left = 1, right = width - 1, top = 12, bottom = height - 30;
-  const points = session.points.length ? [...session.points, { ts: session.now, changeUsd: total }] : [];
+  const points = session.points.length ? [...session.points, ...(complete ? [{ ts: session.now, changeUsd: total }] : [])] : [];
   const x = (ts) => left + ((ts - session.closeTs) / (session.openTs - session.closeTs)) * (right - left);
 
   const values = [0, ...points.map((p) => p.changeUsd)];
@@ -492,16 +508,18 @@ function drawChart(total) {
 
 /* ---------- loading ---------- */
 
-let refreshes = 0;
+let refreshes = 0, answered = 0;
 async function refresh() {
   // An answer that was asked for before a newer one could show hedging as on just after it was stopped.
   const mine = ++refreshes;
+  const wasOpen = state?.market.isOpen;
   try {
     const [s, sess, trades] = await Promise.all([api("/api/state"), api("/api/session").catch(() => session), api("/api/trades").catch(() => ledger)]);
     if (mine !== refreshes) return;
     state = s; session = sess; ledger = trades; updatedAt = new Date();
     $("offline").hidden = true;
     render();
+    if (wasOpen !== undefined && wasOpen !== s.market.isOpen) void loadReport();
     window.dispatchEvent(new CustomEvent("gapguard:state", { detail: s }));
   } catch (err) {
     if (mine !== refreshes) return;
@@ -509,6 +527,8 @@ async function refresh() {
     $("offlineText").textContent = updatedAt
       ? `Can't reach Afterbell, so these numbers are from ${updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Check that it's still running.`
       : `Can't load your stocks: ${err.message}`;
+  } finally {
+    if (mine === refreshes) answered = mine;
   }
 }
 
@@ -733,5 +753,8 @@ setTimeout(() => document.body.classList.remove("boot"), 2200);
 refresh().then(() => { if (session?.loading) setTimeout(refresh, 8000); });
 loadReport();
 // The server asks for new prices at most every 10 seconds, so asking it more often shows nothing new.
-setInterval(() => { if (!document.hidden) refresh(); }, 10_000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+// It waits for a slow answer instead of asking again over it, or the page would never show one.
+const tick = () => { if (!document.hidden && answered === refreshes) refresh(); };
+setInterval(tick, 10_000);
+document.addEventListener("visibilitychange", tick);
+setInterval(() => { if (!document.hidden) loadReport(); }, 5 * 60_000);

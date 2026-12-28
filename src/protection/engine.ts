@@ -8,7 +8,8 @@ import { RiskLimitError, WalletSpentError } from "../hedge/riskLimits.js";
 import { logger } from "../logger.js";
 import { health } from "../ops/health.js";
 import { closedSession, type ClosedSession } from "../market/clock.js";
-import { getGapReading, type GapReading } from "../market/gap.js";
+import { getGapReading, getPriceReading, type GapReading, type PriceReading } from "../market/gap.js";
+import { resolveUnderlying } from "../xstocks/underlying.js";
 import { getRollingHedgeUsd, listHedgedTickers, listHedgeFillsBetween, listHoldings } from "../portfolio/db.js";
 import { askedNow, type AskedAt, type Settings, type SettingsStore } from "../settings.js";
 import { currentUserId } from "../users/context.js";
@@ -63,6 +64,8 @@ interface Unsent {
 /** A close that keeps being refused is tried less often, but never less than this. */
 const RETRY_CLOSE_WITHIN_MS = 10 * 60_000;
 const REPEAT_REFUSED_MS = 6 * 60 * 60_000;
+/** Checks in a row without a price before the user hears that a hedge can't close. One or two are usually a hiccup. */
+const UNREADABLE_CHECKS = 5;
 
 /** A request that can't be carried out, with a message meant for the user. */
 export class ProtectionError extends Error {}
@@ -81,6 +84,8 @@ export interface ProtectionDeps {
   session: (now: number) => ClosedSession;
   risk: (ticker: string, session: ClosedSession) => Promise<GapRisk>;
   gap: (xstockTicker: string) => Promise<GapReading>;
+  /** The live price alone, for closing a hedge while the last close can't be read. */
+  price: (xstockTicker: string) => Promise<PriceReading>;
   execute: typeof recordHedge;
   /** Labels of brokerage accounts whose share counts may be out of date. */
   staleAccounts: () => Set<string>;
@@ -98,6 +103,7 @@ const defaultDeps: ProtectionDeps = {
   session: closedSession,
   risk: getGapRisk,
   gap: getGapReading,
+  price: getPriceReading,
   execute: recordHedge,
   staleAccounts: () => staleAccountLabels(listBrokerAccounts(), brokerageStatus().error !== null, Date.now()),
   notify: notifyUser,
@@ -137,6 +143,12 @@ export class Protection {
   private readonly toldSpent = new Set<number>();
   /** Automatic closes that were refused, per xStock. */
   private readonly refused = new Map<string, { times: number; retryAt: number; toldAt: number }>();
+  /** Checks in a row in which a hedge that is due to close had no price, per xStock. */
+  private readonly unreadable = new Map<string, number>();
+  /** Stocks whose price or risk couldn't be read on this check. */
+  private readonly unjudged = new Set<string>();
+  /** In automatic mode: why each stock that may have needed a hedge has none yet, for the closed session ending at `for`. */
+  private missed = { for: 0, why: new Map<string, string>() };
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -164,7 +176,11 @@ export class Protection {
       const session = this.deps.session(now);
       const wanted = byDollarsAtRisk(await this.look(session));
       if (settings.protectionMode === "off") return;
-      if (now >= session.closeAt + OPEN_AFTER_CLOSE_MS) return this.expire((p) => p.sessionEnd === session.reopenAt);
+      if (this.missed.for !== session.reopenAt) this.missed = { for: session.reopenAt, why: new Map() };
+      if (now >= session.closeAt + OPEN_AFTER_CLOSE_MS) {
+        await this.tellMissed();
+        return this.expire((p) => p.sessionEnd === session.reopenAt);
+      }
       if (now < this.askFrom(session)) return;
       for (const candidate of wanted) {
         try {
@@ -174,7 +190,21 @@ export class Protection {
         }
       }
       this.withdrawSold();
+      if (settings.protectionMode !== "auto" || !this.canActAlone() || now < session.closeAt - OPEN_BEFORE_CLOSE_MS) return;
+      for (const p of this.positions()) {
+        const decided = findSessionProposal(p.xstockTicker, session.reopenAt);
+        if (this.unjudged.has(p.ticker) && (!decided || decided.status === "pending")) this.missed.why.set(p.ticker, "Its price or tonight's risk couldn't be read.");
+      }
     });
+  }
+
+  /** Once it is too late to open a hedge: in automatic mode nobody was asked, so nobody would know that one is missing. */
+  private async tellMissed(): Promise<void> {
+    const { why } = this.missed;
+    if (why.size === 0) return;
+    this.missed = { ...this.missed, why: new Map() };
+    const lines = [...why].map(([ticker, reason]) => `${ticker}: ${escapeMd(reason)}`);
+    await this.tell(`missed:${this.missed.for}`, `*Not hedged tonight: ${[...why.keys()].join(", ")}*\n${lines.join("\n")}\nIt is too late to open a hedge automatically for this closing. You still get alerts.`);
   }
 
   /** Runs a waiting hedge because the user said yes. */
@@ -312,6 +342,7 @@ export class Protection {
 
   /** Reads the price and tonight's risk of everything that can be hedged. One that can't be read is left out. */
   private async look(session: ClosedSession): Promise<Candidate[]> {
+    this.unjudged.clear();
     const candidates = await Promise.all(
       this.positions()
         .filter((p) => SHORTABLE.has(p.ticker))
@@ -321,6 +352,7 @@ export class Protection {
             return [{ position, gap, risk, valueUsd: position.shares * gap.livePrice }];
           } catch (err) {
             logger.error({ err, ticker: position.ticker }, "can't judge tonight's risk");
+            this.unjudged.add(position.ticker);
             return [];
           }
         })
@@ -350,6 +382,8 @@ export class Protection {
     const { position, gap } = candidate;
     const now = this.deps.now();
     const canOpen = now >= session.closeAt - OPEN_BEFORE_CLOSE_MS;
+    const auto = settings.protectionMode === "auto" && this.canActAlone();
+    this.missed.why.delete(position.ticker);
     const existing = findSessionProposal(position.xstockTicker, session.reopenAt);
     if (existing?.status === "approved") {
       if (canOpen) await this.tryRun(existing.id, "user", position.ticker);
@@ -359,13 +393,13 @@ export class Protection {
 
     const plan = this.plan(candidate, session, settings, existing !== undefined);
     if (plan.kind === "none") {
+      if (auto && canOpen && plan.limit) this.missed.why.set(position.ticker, sentence(plan.why));
       if (!existing) return;
       if (plan.limit) setBlockedReason(existing.id, sentence(plan.why));
       else moveProposal(existing.id, "pending", "withdrawn", now);
       return;
     }
 
-    const auto = settings.protectionMode === "auto" && this.canActAlone();
     if (auto && !canOpen) return;
     const draft: ProposalDraft = {
       side: "open",
@@ -405,6 +439,7 @@ export class Protection {
       // Stays waiting with the reason shown, and is tried again on the next check.
       if (!(err instanceof RiskLimitError || err instanceof ProtectionError)) throw err;
       logger.info({ id, reason: err.message }, "hedge held back");
+      if (by === "auto" && !(err instanceof WalletSpentError)) this.missed.why.set(ticker, sentence(err.message));
       if (!(err instanceof WalletSpentError) || this.toldSpent.has(id)) return;
       this.toldSpent.add(id);
       await this.tell(`unopened:${id}`, `*The ${ticker} hedge didn't open*\n${escapeMd(sentence(err.message))}\nUntil then, ${ticker} has no new hedge.`);
@@ -519,7 +554,7 @@ export class Protection {
           this.drop(`refused:${xstockTicker}`);
         }
         if (protection === 0 || reopenedAt > now) continue;
-        const gap = await this.deps.gap(xstockTicker);
+        const gap = await this.readToClose(xstockTicker, now);
         const { livePrice, underlyingTicker } = gap;
         if (protection * livePrice < DUST_USD) continue;
         if (!this.canActAlone()) {
@@ -553,6 +588,27 @@ export class Protection {
     }
   }
 
+  /** Buying back needs only the live price, so an outage of the stock market's own prices doesn't hold it up. */
+  private priceToClose(xstockTicker: string): Promise<PriceReading & Partial<GapReading>> {
+    return this.deps.gap(xstockTicker).catch(() => this.deps.price(xstockTicker));
+  }
+
+  private async readToClose(xstockTicker: string, now: number): Promise<PriceReading & Partial<GapReading>> {
+    try {
+      const reading = await this.priceToClose(xstockTicker);
+      const refused = this.refused.get(xstockTicker);
+      // There is a price again, so there is nothing left to wait for.
+      if (refused && (this.unreadable.get(xstockTicker) ?? 0) >= UNREADABLE_CHECKS) refused.retryAt = now;
+      this.unreadable.delete(xstockTicker);
+      return reading;
+    } catch (err) {
+      const times = (this.unreadable.get(xstockTicker) ?? 0) + 1;
+      this.unreadable.set(xstockTicker, times);
+      if (times >= UNREADABLE_CHECKS) await this.closeRefused(xstockTicker, resolveUnderlying(xstockTicker) ?? xstockTicker, new Error("its live price can't be read"), now);
+      throw err;
+    }
+  }
+
   /** Tells the user straight away, because until it closes the hedge loses money whenever the stock rises. */
   private async closeRefused(xstockTicker: string, ticker: string, err: unknown, now: number): Promise<void> {
     const before = this.refused.get(xstockTicker);
@@ -565,7 +621,7 @@ export class Protection {
   }
 
   /** For a wallet only the user can sign with. The hedge counts as open until their close has gone through. */
-  private async askToClose(gap: GapReading, shares: number, reopenedAt: number, now: number): Promise<void> {
+  private async askToClose(gap: PriceReading & Partial<GapReading>, shares: number, reopenedAt: number, now: number): Promise<void> {
     const { xstockTicker, underlyingTicker: ticker, livePrice } = gap;
     const draft: ProposalDraft = {
       side: "unwind",
@@ -574,8 +630,9 @@ export class Protection {
       xstockTicker,
       shares,
       livePrice,
-      refClose: gap.referenceClose,
-      gapPct: gap.gapPct,
+      // Neither is shown for a close, so not having them is no reason to wait.
+      refClose: gap.referenceClose ?? livePrice,
+      gapPct: gap.gapPct ?? 0,
       usdAmount: shares * livePrice,
       costUsd: 0,
       reason: `The market has reopened, so the ${ticker} hedge has done its job. Until you close it, it loses money whenever ${ticker} rises.`,
@@ -596,7 +653,7 @@ export class Protection {
       moveProposal(id, "pending", "withdrawn", this.deps.now());
       throw new ProtectionError("This hedge is already closed.");
     }
-    const { livePrice } = await this.deps.gap(xstockTicker);
+    const { livePrice } = await this.priceToClose(xstockTicker);
     if (!moveProposal(id, "pending", "executing", this.deps.now(), "user")) throw new ProtectionError("This hedge has already been decided.");
     try {
       const amount = total - protection < 1e-6 ? "all" : protection * livePrice;

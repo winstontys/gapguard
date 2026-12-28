@@ -58,7 +58,7 @@ const DAYTIME = ["ask", "planned", "paused", "open", "results"];
 const nextClose = Date.now() + 3.17 * HOUR;
 
 const stock = (id, ticker, xstockTicker, shares, refClose, gapPct, account, status, note = null, risk = null) => ({
-  id, ticker, xstockTicker, shares, refClose, gapPct, account, addedTs: 0,
+  id, ticker, xstockTicker, shares, refClose, lastClose: refClose, gapPct, account, addedTs: 0,
   livePrice: refClose * (1 + gapPct / 100), exposure: shares * refClose, protection: { status, note, risk },
 });
 
@@ -95,7 +95,7 @@ function makeState(scene) {
     permission: { mode: scene === "auto" ? "auto" : "approve", hedgePct: 50, nights: "risky", yearlyCostUsd: 21, available: !live, unavailableReason: live ? "Suggested hedges only run in practice mode for now." : null, note: null,
       failure: scene === "failed" ? "The TSLA hedge failed and won't be tried again. Check your open hedges. The price service didn't answer." : null },
     proposals: ["ask", "planned", "paused", "results"].includes(scene) ? [proposal] : [],
-    shorts: scene === "auto" || scene === "paused" ? { kind: "simulated", positions: [{ ticker: "TSLAX", qty: 0.2925, usd: 98, pnlUsd: 2 }] }
+    shorts: scene === "auto" || scene === "paused" ? { kind: "simulated", positions: [{ ticker: "TSLAX", qty: 0.2925, usd: 98, pnlUsd: 2, openPrice: 341.88, price: 335.04 }] }
       : live ? { kind: "live", collateralUsd: 415, debtUsd: 166, ltv: 0.66, liquidationLtv: 0.75, risk: { level: "warn", bufferPct: 13.6 }, positions: [{ ticker: "TSLAX", qty: 0.2925, usd: 98 }] }
       : { kind: "simulated", positions: [] },
     wallet: live ? { address: "SampLeWa11etForPreview1111111111", sol: 0.42, usdc: 512.4 } : null,
@@ -144,7 +144,7 @@ function apply(s, path, body) {
     if (!body.ticker) s.proposals = [];
     h.protection.status = "protected";
     s.limits.hedged24h += usdAmount;
-    s.shorts.positions.push({ ticker: h.xstockTicker, qty: usdAmount / h.livePrice, usd: usdAmount, pnlUsd: 0 });
+    s.shorts.positions.push({ ticker: h.xstockTicker, qty: usdAmount / h.livePrice, usd: usdAmount, pnlUsd: 0, openPrice: h.livePrice, price: h.livePrice });
     (s.trades ??= []).unshift(trade(h.ticker, usdAmount, h.livePrice, h.livePrice, 0, null, h.gapPct, body.ticker ? "manual:web" : "approved", "open"));
     s.hedges.unshift({ ts: Date.now(), xstockTicker: h.xstockTicker, side: "open", usdAmount, priceUsd: h.livePrice, status: "dry-run", txSignature: null, triggeredBy: body.ticker ? "manual:web" : "approved" });
     return { side: "open", ticker: h.xstockTicker, live: s.live, usdAmount, priceUsd: h.livePrice, gapPct: h.gapPct, signatures: [] };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hedgePnlAt, pickReopenWindow, priceAt } from "../src/market/reconcileMath.js";
+import { closedHoursPnl, hedgePnlAt, pickReopenWindow, priceAt } from "../src/market/reconcileMath.js";
 
 describe("priceAt", () => {
   const tape = [
@@ -87,5 +87,27 @@ describe("pickReopenWindow", () => {
   it("returns null while the latest session's open hasn't printed", () => {
     const pending = [...bars.slice(0, 2), bar("2026-09-08", "2026-09-08T13:30:00Z", null, null)];
     expect(pickReopenWindow(pending, Date.parse("2026-09-08T13:30:05Z"))).toBeNull();
+  });
+});
+
+describe("closedHoursPnl", () => {
+  const at = { sessionStartTs: 100, closeTs: 200, closePrice: 90, openPrice: 80 };
+  const e = (ts: number, side: "open" | "unwind", usdAmount: number, priceUsd: number) => ({ ts, side, usdAmount, priceUsd });
+
+  it("counts a hedge opened before the close from its own price", () => {
+    const { pnlUsd, hedges } = closedHoursPnl([e(190, "open", 1000, 100)], at);
+    expect(pnlUsd).toBeCloseTo(200);
+    expect(hedges).toHaveLength(1);
+  });
+  it("leaves out last night's hedge, closed after this morning's opening", () => {
+    expect(closedHoursPnl([e(10, "open", 1000, 100), e(101, "unwind", 900, 90)], at)).toEqual({ pnlUsd: 0, hedges: [] });
+  });
+  it("counts a hedge left open for days only from this close", () => {
+    const { pnlUsd, hedges } = closedHoursPnl([e(10, "open", 1000, 100)], at);
+    expect(pnlUsd).toBeCloseTo(100);
+    expect(hedges).toHaveLength(1);
+  });
+  it("counts one closed during the night at what it was closed for", () => {
+    expect(closedHoursPnl([e(190, "open", 1000, 100), e(250, "unwind", 950, 95)], at).pnlUsd).toBeCloseTo(50);
   });
 });

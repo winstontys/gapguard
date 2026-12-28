@@ -6,7 +6,7 @@ import { sessionCloseTs } from "./clock.js";
 import { getDailyBars } from "./referenceClose.js";
 import { shareFor } from "./http.js";
 import { getHourlyPrices } from "./priceHistory.js";
-import { hedgePnlAt, pickReopenWindow, priceAt, type PricePoint } from "./reconcileMath.js";
+import { closedHoursPnl, pickReopenWindow, priceAt, type PricePoint } from "./reconcileMath.js";
 
 // The recorded prices are shared, so two people asking at once must not fill the same hours twice.
 const backfills = shareFor<PricePoint[]>(60 * 60 * 1000);
@@ -44,7 +44,7 @@ export interface Reconciliation {
   /** True when the tape came from DEX history rather than the monitor's own polls. */
   pricesBackfilled: boolean;
   hedgeCount: number;
-  /** Hedges placed from the closed session's start up to the reopen, marked at the official open. */
+  /** What hedges open while the market was closed made of it, marked at the official open. See `closedHoursPnl`. */
   hedgePnlUsd: number;
   netChangeUsd: number;
   simulated: boolean;
@@ -110,8 +110,12 @@ export async function reconcile(xstockTicker: string, now = Date.now()): Promise
     }
   }
 
-  const hedges = listHedgeFillsBetween(xstockTicker, closed.sessionStartTs, reopenTs);
-  const hedgePnlUsd = hedgePnlAt(hedges, reopened.open).pnlUsd;
+  const { pnlUsd: hedgePnlUsd, hedges } = closedHoursPnl(listHedgeFillsBetween(xstockTicker, 0, reopenTs), {
+    sessionStartTs: closed.sessionStartTs,
+    closeTs,
+    closePrice: closed.close,
+    openPrice: reopened.open,
+  });
   const exposureChangeUsd = shares * (reopened.open - closed.close);
 
   return {

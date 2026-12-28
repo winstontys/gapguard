@@ -46,7 +46,7 @@ const gap = async (x: string): Promise<GapReading> => ({
   livePrice: 100 + (gapPct[x] ?? 0),
   token: { usd: 100 + (gapPct[x] ?? 0), shares: 1 },
   referenceClose: 100,
-  referenceCloseDate: "2027-01-08",
+  referenceCloseDate: "2027-01-08", lastClose: null,
   gapPct: gapPct[x] ?? 0,
   marketOpen: false,
 });
@@ -659,5 +659,82 @@ describe("limits", () => {
     expect(() => store.update({ maxUsdPerHedge: 2000 })).toThrow("above the daily limit");
     expect(() => store.update({ maxDailyUsd: 3000, hedgePct: 500 })).toThrow();
     expect(new SettingsStore().get()).toMatchObject({ maxUsdPerHedge: 1000, maxDailyUsd: 1500, hedgePct: 50 });
+  });
+});
+
+describe("when prices can't be read", () => {
+  const down = async (): Promise<never> => { throw new Error("no answer"); };
+
+  it("still closes on the live price alone when only the last close is missing", async () => {
+    let closesDown = false;
+    protection = make({ gap: (x) => (closesDown ? down() : gap(x)), price: gap });
+    protection.setMode("auto");
+    await tick();
+    closesDown = true;
+    reopen();
+    await tick();
+    expect(ledger().at(-1)).toMatchObject(["unwind", "TSLAX", 500, "auto:reopen"]);
+  });
+
+  it("says a hedge is stuck open once there has been no price for a few checks, then closes it as soon as there is", async () => {
+    let allDown = false;
+    const read = (x: string) => (allDown ? down() : gap(x));
+    protection = make({ gap: read, price: read });
+    protection.setMode("auto");
+    await tick();
+    messages = [];
+    allDown = true;
+    reopen();
+    await tick(4);
+    expect(messages).toEqual([]);
+    await tick(30);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatch(/TSLA hedge is still open[^]*live price can't be read/);
+    allDown = false;
+    await tick();
+    expect(ledger().at(-1)?.[0]).toBe("unwind");
+  });
+});
+
+describe("in automatic mode, a hedge that never opened", () => {
+  const LATE = FRIDAY_CLOSE + 2 * HOUR;
+
+  it("is reported once, with the reason, when its risk couldn't be read", async () => {
+    protection = make({ risk: async () => { throw new Error("no answer"); } });
+    protection.setMode("auto");
+    await tick(3);
+    expect(messages).toEqual([]);
+    now = LATE;
+    await tick(3);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatch(/Not hedged tonight: TSLA[^]*couldn't be read/);
+  });
+
+  it("is reported when a limit stopped it", async () => {
+    store.update({ maxUsdPerHedge: 1, maxOpenUsd: 1 });
+    protection.setMode("auto");
+    await tick(2);
+    now = LATE;
+    await tick(2);
+    expect(messages.filter((m) => /Not hedged tonight[^]*limit/.test(m))).toHaveLength(1);
+  });
+
+  it("isn't reported if it opened after all, or wasn't wanted", async () => {
+    let failing = true;
+    protection = make({ gap: (x) => (failing ? Promise.reject(new Error("no answer")) : gap(x)) });
+    addHolding("QQQ", "QQQX", 10);
+    risky = new Set(["TSLA"]);
+    protection.setMode("auto");
+    await tick(2);
+    failing = false;
+    await tick();
+    failing = true;
+    await tick();
+    failing = false;
+    await tick();
+    now = LATE;
+    await tick(2);
+    expect(ledger()).toHaveLength(1);
+    expect(messages.filter((m) => m.includes("Not hedged"))).toEqual([]);
   });
 });

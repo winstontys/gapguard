@@ -10,7 +10,7 @@ import { health } from "../ops/health.js";
 import { InvalidSettingError, loosens, openLimitUsd, type Settings, type SettingsStore } from "../settings.js";
 import { ProtectionError, type Protection } from "../protection/engine.js";
 import { formatCountdown, getMarketState } from "../market/clock.js";
-import { getGapReading, getTrackedPrice } from "../market/gap.js";
+import { getGapReading, getPriceReading, getTrackedPrice } from "../market/gap.js";
 import { getLivePrice } from "../market/priceFeed.js";
 import { reconcile, type Reconciliation } from "../market/reconcile.js";
 import { hedgePnlAt } from "../market/reconcileMath.js";
@@ -20,6 +20,7 @@ import {
   HoldingError,
   getRollingHedgeUsd,
   listHedgeFillsBetween,
+  listLedger,
   listHedgedTickers,
   listHoldings,
   listRecentHedges,
@@ -51,7 +52,7 @@ import { checkRequest } from "./guard.js";
 import { publicGaps } from "./gaps.js";
 import { RateLimit, RequestError } from "./rateLimit.js";
 import { buildSession } from "./session.js";
-import { tradesView } from "./trades.js";
+import { buildTrades, tradesView } from "./trades.js";
 import { USDC_MINT } from "../hedge/jupiter.js";
 import { resolveTicker } from "../xstocks/resolver.js";
 import { listSupportedUnderlyingTickers, resolveXStockFor } from "../xstocks/underlying.js";
@@ -69,6 +70,9 @@ interface ShortPositionView {
   qty: number;
   usd: number | null;
   pnlUsd?: number;
+  /** Average price the hedges still open were opened at, and the price now. */
+  openPrice?: number;
+  price?: number;
 }
 
 function errMessage(err: unknown): string {
@@ -167,14 +171,28 @@ async function shortsView(): Promise<{
     }
 
     const positions: ShortPositionView[] = [];
+    const ledger = listLedger();
     for (const ticker of listHedgedTickers()) {
       const xstock = resolveTicker(ticker);
       // An open hedge is always listed, even while its price can't be read.
       const price = xstock ? (await getTrackedPrice(xstock.mint).catch(() => undefined))?.usdPrice : undefined;
-      const { netShares, pnlUsd } = hedgePnlAt(listHedgeFillsBetween(ticker, 0, Date.now() + 1), price ?? 0);
-      if (netShares < -1e-9) {
-        positions.push(price ? { ticker, qty: -netShares, usd: -netShares * price, pnlUsd } : { ticker, qty: -netShares, usd: null });
+      const { netShares } = hedgePnlAt(listHedgeFillsBetween(ticker, 0, Date.now() + 1), 0);
+      if (netShares >= -1e-9) continue;
+      if (!price) {
+        positions.push({ ticker, qty: -netShares, usd: null });
+        continue;
       }
+      // Only what is still open: hedges closed earlier have their own line in the history.
+      const open = buildTrades(ledger, () => price).filter((t) => t.status === "open" && t.simulated && t.xstockTicker === ticker);
+      const shares = open.reduce((sum, t) => sum + t.usdAmount / t.openPrice, 0);
+      positions.push({
+        ticker,
+        qty: -netShares,
+        usd: -netShares * price,
+        pnlUsd: open.reduce((sum, t) => sum + (t.pnlUsd ?? 0), 0),
+        openPrice: shares > 0 ? open.reduce((sum, t) => sum + t.usdAmount, 0) / shares : undefined,
+        price,
+      });
     }
     return { kind: "simulated", positions };
   } catch (err) {
@@ -196,9 +214,16 @@ async function buildState(settingsStore: SettingsStore, protection: Protection):
           exposure: holding.shares * gap.referenceClose,
           livePrice: gap.livePrice,
           gapPct: gap.gapPct,
+          // What the page measures a stock's move from. The gap is against the broker's price, which moves too while the market is open.
+          lastClose: gap.lastClose?.price ?? null,
         };
       } catch (err) {
-        return { ...holding, refClose: null, exposure: null, livePrice: null, gapPct: null, error: errMessage(err) };
+        const live = await getPriceReading(holding.xstockTicker).catch(() => null);
+        if (live) {
+          logger.warn({ err, ticker: holding.ticker }, "no closing price for a holding");
+          return { ...holding, refClose: null, exposure: null, livePrice: live.livePrice, gapPct: null, lastClose: null, error: "The stock market's closing price can't be read right now, so the change isn't shown." };
+        }
+        return { ...holding, refClose: null, exposure: null, livePrice: null, gapPct: null, lastClose: null, error: errMessage(err) };
       }
     })
   );

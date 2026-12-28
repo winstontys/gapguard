@@ -17,7 +17,9 @@ async function read(): Promise<PublicGaps["gaps"]> {
   const readings = await Promise.allSettled(SHOWN.map(async (ticker): Promise<GapReading> => getGapReading(resolveXStockFor(ticker) ?? ticker)));
   return readings
     .flatMap((r) => (r.status === "fulfilled" ? [r.value] : []))
-    .map((r) => ({ ticker: r.underlyingTicker, close: r.referenceClose, closeDate: r.referenceCloseDate, live: r.livePrice, gapPct: r.gapPct }))
+    .flatMap(({ underlyingTicker: ticker, livePrice: live, lastClose }) =>
+      lastClose ? [{ ticker, close: lastClose.price, closeDate: lastClose.date, live, gapPct: ((live - lastClose.price) / lastClose.price) * 100 }] : []
+    )
     .sort((a, b) => Math.abs(b.gapPct) - Math.abs(a.gapPct));
 }
 

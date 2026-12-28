@@ -1,7 +1,7 @@
 import { config, isLiveMode } from "../config.js";
 import { logger } from "../logger.js";
 import { resolveTicker, type XStockEntry } from "../xstocks/resolver.js";
-import { getGapReading } from "../market/gap.js";
+import { getGapReading, getPriceReading, type PriceReading } from "../market/gap.js";
 import type { TokenPrice } from "../market/priceFeed.js";
 import { hedgePnlAt } from "../market/reconcileMath.js";
 import { assertNothingHalfFinished, simulatedOpenUsd } from "./openShorts.js";
@@ -30,7 +30,8 @@ export interface HedgeOutcome {
   live: boolean;
   usdAmount: number;
   priceUsd: number;
-  gapPct: number;
+  /** Null for a close made while the stock market's own price couldn't be read. */
+  gapPct: number | null;
   signatures: string[];
   detail?: string;
   /** Set when only part could be closed: what is still open, why, and what happens next. */
@@ -504,6 +505,17 @@ async function assertWarningsArrive(): Promise<void> {
 /** Closes a person asks for. Anything not listed counts as automatic, which Stop always blocks. */
 const ASKED_BY_A_PERSON = new Set(["manual:web", "manual:telegram", "approved"]);
 
+/** Nothing has been sent yet when this fails. A close goes ahead on the live price alone, because it must never have to wait for Yahoo. */
+async function readPrice(ticker: string, side: "open" | "unwind"): Promise<PriceReading & { gapPct: number | null }> {
+  try {
+    return await getGapReading(ticker);
+  } catch (err) {
+    logger.warn({ err, ticker, side }, "couldn't read the price for a hedge");
+    if (side === "unwind") return { ...(await getPriceReading(ticker)), gapPct: null };
+    throw new RiskLimitError(`the price of ${ticker} couldn't be read just now, so nothing was opened. Try again in a minute`);
+  }
+}
+
 /**
  * Opens ("open") or closes ("unwind") a short hedge on an xStock. mainnet-live
  * executes it through Kamino + Jupiter; every other mode records the same
@@ -544,7 +556,7 @@ export async function recordHedge(
   assertAllowed();
   if (isLiveMode && side === "open") await assertWarningsArrive();
 
-  const gap = await getGapReading(upperTicker);
+  const gap = await readPrice(upperTicker, side);
   const entry = { xstockTicker: upperTicker, mint: xstock.mint, side, gapPctAtHedge: gap.gapPct, triggeredBy };
 
   if (!isLiveMode) {

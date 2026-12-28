@@ -28,6 +28,42 @@ export function hedgePnlAt(events: HedgeEvent[], markPrice: number): { pnlUsd: n
   return { pnlUsd: cash + shares * markPrice, netShares: shares };
 }
 
+/**
+ * What hedges gained or lost while the market was closed, and how many there were. One carried in from an
+ * earlier session counts from this close, like the shares it covers. One opened in the session that led up to
+ * the close, or after it, counts from its own price. `events` are oldest first and end at the reopening.
+ */
+export function closedHoursPnl<E extends HedgeEvent & { ts: number }>(
+  events: E[],
+  at: { sessionStartTs: number; closeTs: number; closePrice: number; openPrice: number }
+): { pnlUsd: number; hedges: E[] } {
+  const lots: { event: E; shares: number; base: number }[] = [];
+  const counted = new Set<E>();
+  let pnlUsd = 0;
+  const count = (lot: (typeof lots)[number], shares: number, price: number) => {
+    pnlUsd += shares * (lot.base - price);
+    // Buying back leaves a sliver, which isn't a hedge.
+    if (shares * price >= 1) counted.add(lot.event);
+  };
+  for (const event of events) {
+    let shares = event.usdAmount / event.priceUsd;
+    if (event.side === "open") {
+      lots.push({ event, shares, base: event.ts < at.sessionStartTs ? at.closePrice : event.priceUsd });
+      continue;
+    }
+    while (shares > 1e-9 && lots.length > 0) {
+      const lot = lots[0]!;
+      const part = Math.min(shares, lot.shares);
+      if (event.ts > at.closeTs) count(lot, part, event.priceUsd);
+      shares -= part;
+      lot.shares -= part;
+      if (lot.shares <= 1e-9) lots.shift();
+    }
+  }
+  for (const lot of lots) count(lot, lot.shares, at.openPrice);
+  return { pnlUsd, hedges: [...counted] };
+}
+
 export interface PricePoint {
   ts: number;
   price: number;

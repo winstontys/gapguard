@@ -38,7 +38,7 @@ function errMessage(err: unknown): string {
 
 function describeHedge(o: HedgeOutcome): string {
   const verb = o.side === "open" ? "Shorted" : "Bought back";
-  const head = `${o.live ? "" : "[dry-run] "}${verb} ${usd(o.usdAmount)} of ${o.ticker} at ${usd(o.priceUsd)} (gap ${pct(o.gapPct)})`;
+  const head = `${o.live ? "" : "[dry-run] "}${verb} ${usd(o.usdAmount)} of ${o.ticker} at ${usd(o.priceUsd)}${o.gapPct === null ? "" : ` (gap ${pct(o.gapPct)})`}`;
   if (!o.live) {
     return o.side === "open"
       ? `${head}. Nothing was signed — /report after the next open shows what it would have made.`
