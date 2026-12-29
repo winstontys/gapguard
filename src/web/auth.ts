@@ -130,7 +130,7 @@ export async function handleSignedOut(route: string, body: Body, req: IncomingMe
     return { signedIn: true };
   };
 
-  if (route === "GET /api/auth/options") return { signup: config.HOSTED ? config.SIGNUP : "closed", onePerson: !config.HOSTED, live: isLiveMode, support: config.HOSTED ? (config.SUPPORT_EMAIL ?? null) : null };
+  if (route === "GET /api/auth/options") return { signup: config.HOSTED ? config.SIGNUP : "closed", onePerson: !config.HOSTED, live: isLiveMode, support: config.HOSTED ? (config.SUPPORT_EMAIL || null) : null };
 
   if (route === "POST /api/auth/login") {
     const email = text(body.email).trim().toLowerCase();

@@ -436,6 +436,9 @@ function renderGuard(s, stocks) {
     now = `Will hedge ${names(proposals.map((p) => p.ticker))} at the close`; stage = 2;
   } else if (s.shorts.error) {
     now = "Can't read your open hedges right now"; why = "It tries again every 10 seconds.";
+  } else if (holding.some((p) => p.stuck)) {
+    now = `You are NOT hedged on ${names(holding.filter((p) => p.stuck).map((p) => stockName(p.ticker)))}`;
+    why = "The stock was borrowed, but the sale after it didn't go through. Close it below to repay the loan, then hedge again if you still want to.";
   } else if (holding.length) {
     const openTrades = holding.map((p) => ledger?.trades.filter((t) => t.status === "open" && t.xstockTicker.toUpperCase() === p.ticker.toUpperCase()) ?? []);
     const unknown = openTrades.some((list) => list.length === 0), byHand = openTrades.flat().some((t) => t.openedBy !== "auto" && t.openedBy !== "approved");

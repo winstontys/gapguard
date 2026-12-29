@@ -153,7 +153,7 @@ if (part === "approve" || part === "away") {
   const protection = new Protection(settings, {
     available: true,
     now: () => Date.now() + later,
-    session: () => night,
+    session: (at) => (at < night.reopenAt ? night : { closeAt: closeAt + 24 * 3_600_000, reopenAt: closeAt + 41 * 3_600_000 }),
     risk: async () => ({ sizePct: 2, calmerPct: 95, risky: true, results: null }),
     staleAccounts: () => new Set(),
     notify: async (text) => told.push(text) > 0,

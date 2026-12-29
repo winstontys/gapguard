@@ -13,7 +13,7 @@ import { isSignedBy } from "./signature.js";
  */
 
 /** Solana forgets a transaction after about a minute, and what is signed still has to be sent. */
-const ANSWER_WITHIN_MS = 40_000;
+const ANSWER_WITHIN_MS = 35_000;
 /** The dashboard asks every couple of seconds, but a tab in the background is slowed to once a minute. */
 const PAGE_SEEN_WITHIN_MS = 65_000;
 /** Phantom and Solflare may add these to protect the user. They check balances and stop the transaction, and can open small accounts that the user pays the deposit for. */

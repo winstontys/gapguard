@@ -65,8 +65,8 @@ gapguard invite                  # after setting up the monitor below: a link th
 Afterbell doesn't send email, so you pass these links on yourself. Each works once. Turn on two-factor sign-in for
 your own account first, under **Account**.
 
-Telegram chats linked on a hosted copy can stop hedging and lower limits, but resuming, raising limits and automatic mode
-need the dashboard, because a chat can't ask for a password.
+Set `SUPPORT_EMAIL` to an address people can write to. The sign-in page shows it to anyone who forgot their password or needs
+an invite. Notifications need the site to be on `https`, which the steps above give you.
 
 `gapguard help` lists the rest: `users`, `reset-link`, `reset-2fa`, `disable`, `enable`, `backup`, `restore` and
 `rotate-key`. To let anyone sign up without an invite, set `SIGNUP=open`; to let nobody, `closed`.

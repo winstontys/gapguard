@@ -88,8 +88,8 @@ interface SignedSwap {
   priceUsd: number;
 }
 
-/** About 15 seconds: enough to send and confirm several transactions one after another. */
-const BLOCKS_TO_SEND = 40;
+/** About 14 seconds: enough to send and confirm several transactions one after another. */
+const BLOCKS_TO_SEND = 35;
 
 /**
  * Asks for several transactions at once, so the user approves a hedge in one go and can't leave between

@@ -90,8 +90,7 @@ built on an unmeasured signal is a demo, not a product.
    official open? Every number, after the fact, so the tool is accountable to you rather than just
    confident at you.
 
-It runs as a **local dashboard**, a **Telegram bot**, or both. Telegram is entirely optional, so the
-whole thing can be tried with no accounts, no keys and no money.
+It runs in the browser, with browser notifications. The whole thing can be tried with no accounts, no keys and no money.
 
 ### A worked example
 
@@ -180,8 +179,7 @@ Five subsystems, deliberately decoupled:
 - **Market data and signal** (`src/market/`) — prices, the NYSE clock, gap computation, the
   background monitor, and reconciliation.
 - **Hedging** (`src/hedge/`) — Kamino borrow/repay, Jupiter swaps, short sizing math, risk limits.
-- **Interfaces** (`src/web/`, `src/telegram/`) — the local dashboard and the optional bot, sharing
-  one state layer so they never disagree.
+- **Interface** (`src/web/`, `src/notify/`) — the dashboard and browser notifications.
 - **Wallet** (`src/wallet/`) — keypair loading, RPC connection, balances, send/confirm/simulate.
 - **Storage** (`src/portfolio/db.ts`) — holdings, the hedge ledger, and price snapshots in SQLite.
 
@@ -282,10 +280,7 @@ It refreshes every 20 seconds and shows:
 - **Recent hedges** — the ledger, with Solscan links for real transactions.
 - **Limits** — caps, trailing 24h usage, and the kill switch.
 
-### Telegram (optional)
-
-| Command | What it does |
-| --- | --- |
+--- | --- |
 | `/holdings add <TICKER> <SHARES>` | Track a real position |
 | `/holdings`, `/holdings remove <id>`, `/holdings clear` | List or remove positions |
 | `/status` | Market state, live gap and exposure per holding, open shorts |

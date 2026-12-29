@@ -1,6 +1,6 @@
 // Serves the dashboard with made-up holdings and prices, to look at every state without a broker,
 // a wallet or a closed market:  npm run preview:ui  then open http://127.0.0.1:8790/?scene=ask
-// Scenes: ask (default), auto, open, empty, paused, failed, real, missing (accounts whose holdings are in doubt). Add &wallets=1 for stand-in crypto wallets, or &wallets=refuse for ones that say no. Add &pays= to scene=real for how hedges are paid: see walletAnswer. Nothing here touches the real app or its data.
+// Scenes: ask (default), auto, open, empty, paused, failed, real, realask, idle, stuck, security (with real money), missing (accounts whose holdings are in doubt). Add &wallets=1 for stand-in crypto wallets, or &wallets=refuse for ones that say no. Add &pays= to scene=real for how hedges are paid: see walletAnswer. Nothing here touches the real app or its data.
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -67,7 +67,7 @@ const TESLA_RESULTS = "TSLA probably reports results tonight, going by last year
 function makeState(scene) {
   const day = DAYTIME.includes(scene);
   const holdings = scene === "empty" ? [] : [
-    stock(1, "TSLA", "TSLAX", 12, 351.2, day ? -1.2 : -4.6, "Moomoo ****4821", { ask: "proposed", results: "proposed", paused: "proposed", planned: "planned", auto: "protected", real: "protected" }[scene] ?? "watching", "$100.00 hedged", scene === "results" ? { sizePct: 7.9, calmerPct: 62, risky: true, results: { state: "likely", note: TESLA_RESULTS } } : { sizePct: 3.4, calmerPct: 91, risky: scene !== "open", results: null }),
+    stock(1, "TSLA", "TSLAX", 12, 351.2, day ? -1.2 : -4.6, "Moomoo ****4821", { ask: "proposed", results: "proposed", paused: "proposed", planned: "planned", auto: "protected", real: "protected", realask: "proposed", stuck: "unhedged" }[scene] ?? "watching", "$100.00 hedged", scene === "results" ? { sizePct: 7.9, calmerPct: 62, risky: true, results: { state: "likely", note: TESLA_RESULTS } } : { sizePct: 3.4, calmerPct: 91, risky: scene !== "open", results: null }),
     stock(2, "NVDA", "NVDAX", 20, 182.4, -1.4, "Moomoo ****4821", "watching", null, { sizePct: 2.1, calmerPct: 55, risky: false, results: scene === "results" ? { state: "unknown", note: "Couldn't check when NVDA reports results. A night with results would be much riskier than this forecast." } : null }),
     stock(3, "SPY", "SPYX", 6, 668.1, -0.5, "Interactive Brokers ****0937", "watching", null, { sizePct: 0.6, calmerPct: 38, risky: false, results: null }),
     stock(4, "AAPL", "APPLX", 15, 246.3, 0.7, null, "unavailable", "AAPL can't be hedged, only watched"),
@@ -78,7 +78,7 @@ function makeState(scene) {
     blockedReason: null, createdAt: Date.now() - 6e5, opensAt: nextClose - HOUR / 6, opensNow: false, expiresAt: nextClose + 2 * HOUR, reopensAt: nextClose + 17.5 * HOUR,
   };
   const hedge = { ts: Date.now() - 9 * HOUR, xstockTicker: "TSLAX", side: "open", usdAmount: 100, priceUsd: 341.9, status: "dry-run", txSignature: null, notes: null, triggeredBy: "auto" };
-  const live = scene === "real";
+  const live = ["real", "realask", "idle", "stuck", "security"].includes(scene);
   return {
     mode: live ? "mainnet-live" : "mainnet-dry-run", live, notifications: { key: "BAAA", work: false },
     market: { isOpen: day, countdown: day ? "3h 10m" : "1d 0h 30m", nextTransition: new Date(day ? nextClose : openTs).toISOString() },
@@ -93,9 +93,10 @@ function makeState(scene) {
       ] : []),
     ] },
     permission: { mode: scene === "auto" ? "auto" : "approve", hedgePct: 50, nights: "risky", yearlyCostUsd: 21, available: true, canActAlone: !live, unavailableReason: null, note: null,
-      failure: scene === "failed" ? "The TSLA hedge failed and won't be tried again. Check your open hedges. The price service didn't answer." : null },
-    proposals: ["ask", "planned", "paused", "results"].includes(scene) ? [proposal] : [],
-    shorts: scene === "auto" || scene === "paused" ? { kind: "simulated", positions: [{ ticker: "TSLAX", qty: 0.2925, usd: 98, pnlUsd: 2, openPrice: 341.88, price: 335.04 }] }
+      asksFrom: Date.now() + 3_600_000, asksUntil: Date.now() + 3 * 3_600_000, failure: scene === "failed" ? "The TSLA hedge failed and won't be tried again. Check your open hedges. The price service didn't answer." : null },
+    proposals: ["ask", "realask", "planned", "paused", "results"].includes(scene) ? [proposal] : [],
+    shorts: scene === "idle" || scene === "realask" ? { kind: "live", positions: [] } : scene === "security" ? { kind: "live", positions: [], securityUsd: 208.4, securityTicker: "TSLAX" }
+      : scene === "stuck" ? { kind: "live", positions: [{ ticker: "TSLAX", qty: 0.2925, usd: 98, stuck: true }] } : scene === "auto" || scene === "paused" ? { kind: "simulated", positions: [{ ticker: "TSLAX", qty: 0.2925, usd: 98, pnlUsd: 2, openPrice: 341.88, price: 335.04 }] }
       : live ? { kind: "live", collateralUsd: 415, debtUsd: 166, ltv: 0.66, liquidationLtv: 0.75, risk: { level: "warn", bufferPct: 13.6 }, positions: [{ ticker: "TSLAX", qty: 0.2925, usd: 98 }] }
       : { kind: "simulated", positions: [] },
     wallet: live ? { address: "SampLeWa11etForPreview1111111111", sol: 0.42, usdc: 512.4 } : null,
@@ -201,7 +202,8 @@ createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" });
     return res.end((wallets ? `(${standInWallets})(${wallets === "refuse"});\n` : "") + readFileSync(walletScript, "utf-8"));
   }
-  if (path === "/api/state") return send(200, { ...s, walletMode: !s.live ? "practice" : ["away", "low", "paused"].includes(param(req, "pays")) ? "limited" : "approve" });
+  if (path === "/api/state") return send(200, { ...s, walletMode: !s.live ? "practice" : ["away", "low", "paused"].includes(param(req, "pays")) ? "limited" : "approve",
+    ready: s.live ? { wallet: param(req, "pays") !== "new", risks: !["new", "risks"].includes(param(req, "pays")), notifications: param(req, "pays") !== "notify" } : null });
   if (path === "/api/report") return send(200, s.holdings.length ? report : []);
   if (path === "/api/trades") { s.trades ??= makeTrades(sceneOf(req)); return send(200, { trades: s.trades, practice: sum(s.trades, true), real: sum(s.trades, false) }); }
   if (path === "/api/session") {
