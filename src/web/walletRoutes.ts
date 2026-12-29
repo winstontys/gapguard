@@ -31,6 +31,7 @@ import { finishOwnershipProof, forgetVerifiedWallet, startOwnershipProof, verifi
 import { isLocalCopy } from "../wallet/localCopy.js";
 import { readUserWalletBalance } from "../wallet/userWallet.js";
 import { PublicKey } from "@solana/web3.js";
+import { agreedToRisks, agreeToRisks } from "../users/risks.js";
 import { resolveTicker } from "../xstocks/resolver.js";
 import { resolveXStockFor } from "../xstocks/underlying.js";
 
@@ -112,6 +113,8 @@ async function overview(): Promise<unknown> {
   return {
     mode,
     verified: verifiedWallet(),
+    risksAgreed: agreedToRisks(),
+    mostOpenUsd: config.REAL_MONEY_MAX_OPEN_USD,
     separateAvailable: await isLocalCopy(),
     refillHours: wallets.some((w) => w.status === "active") ? await refillHours() : undefined,
     // Cancelled ones only matter while there is something to take out.
@@ -144,6 +147,11 @@ export async function handleWalletRoute(route: string, body: Body): Promise<unkn
         forgetVerifiedWallet();
         return { forgotten: true };
       });
+
+    case "POST /api/wallet/risks/agree":
+      if (body.agreed !== true) throw new RiskLimitError("tick the box to say that you accept the risks");
+      agreeToRisks();
+      return { agreed: true };
 
     case "POST /api/wallet/approval":
       return { pending: pendingApproval(body.address, body.page) };

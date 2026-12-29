@@ -1,11 +1,13 @@
 import { config, isLiveMode } from "../config.js";
 import { logger } from "../logger.js";
 import { getLivePrices } from "../market/priceFeed.js";
-import { listPendingHedges } from "../portfolio/db.js";
+import { listHedgeWallets, listPendingHedges } from "../portfolio/db.js";
+import { health } from "../ops/health.js";
 import type { SettingsStore } from "../settings.js";
 import { forgetAlert, notifyUser } from "../alerts.js";
 import { telegramTestsPassed } from "../telegram/bot.js";
-import { currentUserId } from "../users/context.js";
+import { currentUserId, OWNER_ID, runAsUser } from "../users/context.js";
+import { forEachUser } from "../users/users.js";
 import { escapeMd } from "../telegram/format.js";
 import { resolveTicker, type XStockEntry } from "../xstocks/resolver.js";
 import { listMappedXStockTickers } from "../xstocks/underlying.js";
@@ -57,7 +59,8 @@ function describeRecovery(r: RecoveryResult): string {
 }
 
 export interface SafetyChecker {
-  check(): Promise<void>;
+  /** False if the loans couldn't be read. */
+  check(): Promise<boolean>;
 }
 
 /** One pass of the live-hedge safety checks: recover interrupted hedges, then look at liquidation risk. */
@@ -139,6 +142,7 @@ export function createSafetyChecker(settingsStore: SettingsStore, notify: (text:
       try {
         await checkLiquidation();
         failures = 0;
+        return true;
       } catch (err) {
         failures++;
         logger.error({ err, failures }, "liquidation check failed");
@@ -148,31 +152,52 @@ export function createSafetyChecker(settingsStore: SettingsStore, notify: (text:
               `Check your loan on Kamino directly. Last error: ${escapeMd(err instanceof Error ? err.message : String(err)).slice(0, 300)}`
           );
         }
+        return false;
       }
     },
   };
 }
 
+/** Whether the current user ever paid for a live hedge, or has something set up that can. For everyone else there is nothing to read. */
+const hasLoansToWatch = () => config.TEST_WALLET || currentLimitedWallet() !== null || listHedgeWallets().length > 0;
+
 /**
- * Runs the safety checks at startup and then on the monitor's interval, whether or not the stock
+ * Runs the safety checks for every user at startup and then on the monitor's interval, whether or not the stock
  * market is open: xStocks trade around the clock, and so do liquidations. Only mainnet-live has
  * real loans, so other modes do nothing.
  */
 export function startHedgeSafety(settingsStore: SettingsStore): () => void {
   if (!isLiveMode) {
-    const pending = listPendingHedges().length;
+    const pending = runAsUser(OWNER_ID, () => listPendingHedges().length);
     if (pending > 0) logger.warn({ pending }, "interrupted live hedges found - they are only recovered in mainnet-live");
     return () => {};
   }
 
-  const checker = createSafetyChecker(settingsStore);
-  let running = false;
+  const checkers = new Map<number, SafetyChecker>();
+  // Per user, so that one slow answer never holds up the warning somebody else needs.
+  const running = new Set<number>();
   const run = () => {
-    if (running) return;
-    running = true;
-    void checker.check().finally(() => {
-      running = false;
-    });
+    let read = 0;
+    let unread = 0;
+    const check = async (userId: number) => {
+      if (running.has(userId) || !hasLoansToWatch()) return;
+      running.add(userId);
+      try {
+        let checker = checkers.get(userId);
+        if (!checker) checkers.set(userId, (checker = createSafetyChecker(settingsStore)));
+        if (await checker.check()) read++;
+        else unread++;
+      } finally {
+        running.delete(userId);
+      }
+    };
+    // Someone whose account was switched off still owes what they borrowed.
+    forEachUser("loan check", check, { disabledToo: true })
+      .then(() => {
+        if (read > 0) health.ok("loans");
+        else if (unread > 0) health.failed("loans", new Error("No open loan could be read from Solana."));
+      })
+      .catch((err) => health.failed("loans", err));
   };
   run();
   const timer = setInterval(run, config.GAP_POLL_INTERVAL_SECONDS * 1000);

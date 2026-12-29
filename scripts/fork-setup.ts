@@ -1,4 +1,6 @@
 /** Shared by the scripts that run on a local copy of mainnet. */
+import { createPrivateKey, sign as edSign } from "node:crypto";
+import type { Keypair } from "@solana/web3.js";
 import { config } from "../src/config.js";
 import { assertLocalCopy } from "../src/wallet/localCopy.js";
 
@@ -43,4 +45,10 @@ const started = Date.now();
 export function check(ok: boolean, what: string): void {
   console.log(`${ok ? "PASS" : "FAIL"}  ${what}  (${((Date.now() - started) / 1000).toFixed(0)}s)`);
   if (!ok) process.exit(1);
+}
+
+/** What a wallet answers when it is asked to sign a message. */
+export function signWith(key: Keypair, message: string): string {
+  const pkcs8 = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), key.secretKey.slice(0, 32)]);
+  return edSign(null, Buffer.from(message), createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" })).toString("base64");
 }

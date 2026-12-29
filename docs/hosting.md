@@ -3,8 +3,9 @@
 This is for running one copy that several people sign in to over the internet. For yourself, on your own
 computer, you don't need any of it: `npm run dev` works without accounts, as described in the README.
 
-On a hosted copy every hedge is simulated. It refuses to start in `mainnet-live` or with a wallet key, because
-one key must never trade for other people.
+On a hosted copy every hedge is simulated. It refuses a wallet key, because one key must never trade for other people,
+and it refuses `mainnet-live` on the real Solana network. Hedges that each user approves in their own wallet are built
+and tested on a local copy with fake money (`npm run fork:hosted`), but not opened to anyone yet.
 
 ## What it needs
 

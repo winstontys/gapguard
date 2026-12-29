@@ -45,6 +45,9 @@ import { SnapTradeError } from "../brokerage/snaptrade.js";
 import { readLiquidationRisk, trackedXStocks } from "../hedge/safety.js";
 import type { LiquidationRisk } from "../hedge/liquidation.js";
 import { currentUserId, OWNER_ID, runAsUser } from "../users/context.js";
+import { OutcomeUnknownError } from "../hedge/journal.js";
+import { TxRejectedError } from "../wallet/send.js";
+import { redact } from "../redact.js";
 import { BusyError } from "../users/password.js";
 import { AccountError, type Session } from "../users/users.js";
 import { accountView, handleAccount, handleSignedOut, hasSignedInBefore, requireConfirmed, sessionOf } from "./auth.js";
@@ -76,7 +79,7 @@ interface ShortPositionView {
 }
 
 function errMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return redact(err instanceof Error ? err.message : String(err));
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -317,7 +320,7 @@ const outside = new RateLimit(20, 10 * 60_000);
 const OUTSIDE_ROUTES = new Set(["/api/brokerage/sync", "/api/brokerage/connect", "/api/wallet/balance", "/api/account/telegram", "/api/account/telegram/test"]);
 
 /** Linking a wallet, or giving Afterbell its own way into one. Taking that away again never needs a password. */
-const WALLET_ROUTES_CONFIRMED = new Set(["/api/wallet/prove/finish", "/api/wallet/limited/create", "/api/wallet/limited/resume"]);
+const WALLET_ROUTES_CONFIRMED = new Set(["/api/wallet/prove/finish", "/api/wallet/risks/agree", "/api/wallet/limited/create", "/api/wallet/limited/resume"]);
 
 /**
  * When Afterbell signs by itself, no wallet asks before real money is spent, so the password does. Only for
@@ -575,7 +578,8 @@ export function startWebServer(settingsStore: SettingsStore, protection: () => P
       if (res.headersSent) return void res.destroy();
       if (err instanceof RequestError) return json(res, err.status, { error: err.message, ...err.extra });
       // Refusals and bad input are the caller's problem; anything else is ours.
-      const status = isRefusal(err) ? 400 : err instanceof BusyError ? 503 : [SnapTradeError, MoomooError, WalletBalanceError].some((type) => err instanceof type) ? 502 : 500;
+      // Money may have moved, so the user has to be told what happened.
+      const status = isRefusal(err) ? 400 : err instanceof OutcomeUnknownError || err instanceof TxRejectedError ? 502 : err instanceof BusyError ? 503 : [SnapTradeError, MoomooError, WalletBalanceError].some((type) => err instanceof type) ? 502 : 500;
       logger.warn({ err, route, status }, "dashboard request failed");
       // An unexpected error can name internal addresses, which only the person running this should see.
       json(res, status, { error: status === 500 && config.HOSTED ? "Something went wrong. Try again in a minute." : errMessage(err) });

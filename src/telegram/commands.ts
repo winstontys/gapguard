@@ -1,6 +1,7 @@
 import type { CommandContext, Context } from "grammy";
 import { getBot } from "./bot.js";
 import { appUrl, config, isLiveMode } from "../config.js";
+import { redact } from "../redact.js";
 import { askedNow, loosens, openLimitUsd, type Settings, type SettingsStore } from "../settings.js";
 import type { Protection } from "../protection/engine.js";
 import {
@@ -33,7 +34,7 @@ import { logger } from "../logger.js";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function errMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return redact(err instanceof Error ? err.message : String(err));
 }
 
 async function replyLong(ctx: Context, text: string, markdown = true): Promise<void> {
@@ -259,7 +260,7 @@ export function registerCommands(settingsStore: SettingsStore, protection: () =>
     }[s.protectionMode];
     return ctx.reply(
       `${meaning}\nA hedge covers ${s.hedgePct}% of the holding, at most ${usd(s.maxUsdPerHedge)} each, ${usd(s.maxDailyUsd)} a day and ${usd(openLimitUsd(s))} open at once.` +
-        (isLiveMode ? "\nIt only works in simulation for now, so it is inactive in live mode." : "")
+        (isLiveMode ? "\nThis is real money: your own wallet has to approve every hedge, so nothing opens or closes without you." : "")
     );
   });
 

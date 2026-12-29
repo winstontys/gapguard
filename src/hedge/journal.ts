@@ -9,6 +9,7 @@ import { getConnection } from "../wallet/connection.js";
 import { getTxOutcome, TxRejectedError, type OnSigned } from "../wallet/send.js";
 import { logger } from "../logger.js";
 import { currentUserId } from "../users/context.js";
+import { RiskLimitError } from "./riskLimits.js";
 
 /** A transaction was sent and its result can't be determined yet. The hedge stays pending and recovery settles it. */
 export class OutcomeUnknownError extends Error {}
@@ -78,7 +79,7 @@ export function isHedgeRunning(): boolean {
 /** One live hedge or recovery at a time for each user: they share a wallet, so two at once could spend each other's tokens. */
 export async function withHedgeLock<T>(fn: () => Promise<T>): Promise<T> {
   const userId = currentUserId();
-  if (busy.has(userId)) throw new Error("another hedge is still running - try again when it finishes");
+  if (busy.has(userId)) throw new RiskLimitError("another hedge is still running - try again when it finishes");
   busy.add(userId);
   try {
     return await fn();

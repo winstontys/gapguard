@@ -92,7 +92,7 @@ function makeState(scene) {
         { id: "d", connectionId: "c3", source: "moomoo", label: "Moomoo ****7702", status: "error", removable: true, asOf: null, uncovered: [], message: "The broker reports no holdings in this account any more. The last known ones stay until a later update confirms it." },
       ] : []),
     ] },
-    permission: { mode: scene === "auto" ? "auto" : "approve", hedgePct: 50, nights: "risky", yearlyCostUsd: 21, available: !live, unavailableReason: live ? "Suggested hedges only run in practice mode for now." : null, note: null,
+    permission: { mode: scene === "auto" ? "auto" : "approve", hedgePct: 50, nights: "risky", yearlyCostUsd: 21, available: true, canActAlone: !live, unavailableReason: null, note: null,
       failure: scene === "failed" ? "The TSLA hedge failed and won't be tried again. Check your open hedges. The price service didn't answer." : null },
     proposals: ["ask", "planned", "paused", "results"].includes(scene) ? [proposal] : [],
     shorts: scene === "auto" || scene === "paused" ? { kind: "simulated", positions: [{ ticker: "TSLAX", qty: 0.2925, usd: 98, pnlUsd: 2, openPrice: 341.88, price: 335.04 }] }
@@ -163,14 +163,14 @@ function apply(s, path, body) {
 const PLAN = (hedgeUsd) => ({ stocks: ["NVDA", "SPY", "TSLA"], hedgeUsd, refillHours: 36.4, suggestedUsdc: hedgeUsd * 5, sol: 0.05, atRiskUsd: hedgeUsd * 3.5, atRiskSol: 0.035 });
 const APPROVAL = { id: "sample", transactions: [{ text: "Lock up $210.00 USDC as security and borrow $50.00 of TSLA", base64: "AA==" }, { text: "Sell the borrowed TSLA for about $49.90 USDC", base64: "AA==" }] };
 
-/** How hedges are paid for, with scene=real: pays=new (not confirmed yet), own, ask (it is asking now), offer (a separate wallet can be set up), away (one is on), low (one is on and short of SOL; closing leaves a few cents), paused (Swig changed), half (setting it up stopped halfway) or cancelled. */
+/** How hedges are paid for, with scene=real: pays=new (not confirmed yet), risks (not accepted yet), own, ask (it is asking now), offer (a separate wallet can be set up), away (one is on), low (one is on and short of SOL; closing leaves a few cents), paused (Swig changed), half (setting it up stopped halfway) or cancelled. */
 function walletAnswer(pays, path, body) {
   const separate = (status) => ({ id: 1, status, stocks: ["NVDA", "SPY", "TSLA"], hedgeUsd: 50, usdc: 42.5, sol: 0.041, securityUsd: 208, hedgeOpen: false, lowOnSol: pays === "low",
     address: "SampLeSeparateWa11et11111111111111111111111", configAddress: "SampLeSwigConfig111111111111111111111111111", ownerAddress: "SampLePhantomAddress1111111111111111",
     paused: pays === "paused" ? { text: "Swig, the program that enforces the limits, was updated by its makers", canGoOn: true } : null });
   const status = { away: "active", low: "active", paused: "active", half: "creating", cancelled: "cancelled" }[pays];
   if (path === "/api/wallet/hedging") return !pays ? { mode: "practice", verified: null, limited: [], separateAvailable: false }
-    : { mode: status === "active" ? "limited" : "approve", verified: pays === "new" ? null : { address: "SampLePhantomAddress1111111111111111" }, refillHours: 36.4,
+    : { mode: status === "active" ? "limited" : "approve", verified: pays === "new" ? null : { address: "SampLePhantomAddress1111111111111111" }, refillHours: 36.4, risksAgreed: pays !== "risks", mostOpenUsd: 250,
         separateAvailable: pays === "offer" || status !== undefined, limited: status ? [separate(status)] : [] };
   if (path === "/api/wallet/limited/plan") return PLAN(body.hedgeUsd ?? 50);
   if (path === "/api/wallet/limited/add") return { signature: "sample", solStillLow: pays === "low" };

@@ -1,5 +1,6 @@
 import { getDb } from "./portfolio/db.js";
 import { tryTelegram } from "./telegram/bot.js";
+import { redact } from "./redact.js";
 import { currentUserId } from "./users/context.js";
 
 const KEPT = 200;
@@ -29,7 +30,8 @@ const undelivered = new Map<string, number>();
  * Telegram should have had it and didn't, and trying again may help. A caller that does passes the same `retryKey`
  * each time. The dashboard keeps the time of the first try unless the text has changed.
  */
-export async function notifyUser(message: string, retryKey?: string): Promise<boolean> {
+export async function notifyUser(text: string, retryKey?: string): Promise<boolean> {
+  const message = redact(text);
   const db = getDb();
   const userId = currentUserId();
   const key = `${userId} ${retryKey}`;

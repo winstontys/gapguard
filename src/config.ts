@@ -71,6 +71,8 @@ const envSchema = z
     HEDGE_TARGET_LTV: z.coerce.number().positive().max(0.6).default(0.4),
     MAX_USD_PER_HEDGE: z.coerce.number().positive(),
     MAX_DAILY_USD: z.coerce.number().positive(),
+    // The most real money one user may have hedged at once, whatever their own limits say.
+    REAL_MONEY_MAX_OPEN_USD: z.coerce.number().positive().max(10_000).default(250),
     MIN_SECONDS_BETWEEN_HEDGES: z.coerce.number().nonnegative(),
     GAP_ALERT_THRESHOLD_PCT: z.coerce.number().nonnegative().default(2),
     GAP_POLL_INTERVAL_SECONDS: z.coerce.number().positive().default(60),
@@ -101,8 +103,13 @@ const envSchema = z
   .refine((env) => !env.HOSTED || env.PUBLIC_URL, { message: "HOSTED needs the address people open, e.g. https://gapguard.example.com", path: ["PUBLIC_URL"] })
   .refine((env) => !env.HOSTED || env.ENCRYPTION_KEY, { message: "HOSTED needs a key: run `openssl rand -base64 32`", path: ["ENCRYPTION_KEY"] })
   // One key in the server's settings must never trade for, or be reachable by, other people.
-  .refine((env) => !env.HOSTED || (env.RUN_MODE !== "mainnet-live" && !env.WALLET_PRIVATE_KEY && !env.WALLET_KEYPAIR_PATH), {
-    message: "HOSTED only runs simulated hedges and must not be given a wallet key",
+  .refine((env) => !env.HOSTED || (!env.TEST_WALLET && !env.WALLET_PRIVATE_KEY && !env.WALLET_KEYPAIR_PATH), {
+    message: "HOSTED must not be given a wallet key: each user's own wallet pays for their hedges",
+    path: ["WALLET_PRIVATE_KEY"],
+  })
+  // Not opened yet. Checked again before every hedge, because a local address can lead to the real network.
+  .refine((env) => !env.HOSTED || env.RUN_MODE !== "mainnet-live" || isLocal(env.SOLANA_RPC_URL), {
+    message: "with HOSTED, hedges are simulated: mainnet-live only runs against a local copy of Solana, for testing",
     path: ["RUN_MODE"],
   })
   .refine((env) => env.MAX_USD_PER_HEDGE <= env.MAX_DAILY_USD, {

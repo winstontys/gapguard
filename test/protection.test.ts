@@ -505,6 +505,38 @@ describe("a wallet that confirms every transaction", () => {
     expect(waiting()).toEqual([]);
   });
 
+  it("says hours ahead, once, that the wallet will be needed, and only on a risky night", async () => {
+    now = FRIDAY_CLOSE - 3 * HOUR;
+    risky = new Set();
+    await tick(2);
+    expect(messages).toEqual([]);
+    risky = new Set(["TSLA"]);
+    await tick(5);
+    expect(waiting()).toEqual([]);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatch(/Tonight looks risky for TSLA[^]*In about 3 hours[^]*wallet has to approve/);
+  });
+
+  it("sends the user to their wallet, not to a chat command", async () => {
+    await tick();
+    expect(messages[0]).toMatch(/stays open until you approve closing it[^]*open Afterbell where your wallet is: http/);
+    expect(messages[0]).not.toContain("/approve");
+  });
+
+  it("is what real money needs: nothing is suggested without a wallet, or from one that signs alone", async () => {
+    for (const mode of ["none", "limited"] as const) {
+      protection = make({ available: undefined, walletMode: () => mode });
+      await tick(3);
+      expect(protection.permissionView()).toMatchObject({ available: false });
+    }
+    expect(messages).toEqual([]);
+    protection = make({ available: undefined, walletMode: () => "approve" });
+    await tick();
+    expect(protection.permissionView()).toMatchObject({ available: true, canActAlone: false });
+    expect(waiting()).toHaveLength(1);
+    expect(ledger()).toEqual([]);
+  });
+
   it("asks for the close too, keeps reminding, and counts the hedge as open until it is done", async () => {
     await tick();
     await protection.approve(waiting()[0]!.id);

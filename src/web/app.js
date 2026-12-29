@@ -279,10 +279,10 @@ function renderPermission(s) {
   if (p) {
     for (const input of document.querySelectorAll("[name=mode]")) {
       input.checked = input.value === p.mode;
-      input.disabled = p.available === false && input.value !== "off";
+      input.disabled = (p.available === false && input.value !== "off") || (p.canActAlone === false && input.value === "auto");
     }
   }
-  const note = p && (p.available === false ? p.unavailableReason : p.failure ? null : p.note);
+  const note = p && (p.available === false ? p.unavailableReason : p.failure ? null : p.note ?? (p.canActAlone === false ? "Your wallet asks you before every hedge, so Afterbell can't act on its own with real money." : null));
   $("modeNote").hidden = !note;
   $("modeNote").textContent = note ?? "";
   put($("limitsView"), `<dl>

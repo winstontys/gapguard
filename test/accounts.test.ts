@@ -466,7 +466,8 @@ describe("the hosted server's edges", () => {
   });
 
   it.each([
-    [{ RUN_MODE: "mainnet-live", WALLET_PRIVATE_KEY: "x" }, "simulated"],
+    [{ RUN_MODE: "mainnet-live", SOLANA_RPC_URL: "https://api.mainnet-beta.solana.com" }, "simulated"],
+    [{ RUN_MODE: "mainnet-live", SOLANA_RPC_URL: "http://127.0.0.1:1", WALLET_PRIVATE_KEY: "x" }, "wallet key"],
     [{ WALLET_PRIVATE_KEY: "x" }, "wallet key"],
     [{ ENCRYPTION_KEY: "" }, "ENCRYPTION_KEY"],
     [{ ENCRYPTION_KEY: "short" }, "32 bytes"],

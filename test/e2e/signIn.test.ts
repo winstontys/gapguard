@@ -132,9 +132,9 @@ describe("signing in on a one-person copy", () => {
     const read = async () => (await (await app.raw("/api/state", { headers: { Cookie: cookie } })).json()) as Json;
     await app.until("the holdings", async () => (await read()).holdings.length > 0);
     await app.settle();
-    expect(await read()).toMatchObject({ live: true, proposals: [], hedges: [], permission: { available: false, canActAlone: false, unavailableReason: expect.stringMatching(/only works in simulation/) } });
+    expect(await read()).toMatchObject({ live: true, proposals: [], hedges: [], permission: { available: false, canActAlone: false, unavailableReason: expect.stringMatching(/Connect your wallet/) } });
 
-    await post("/api/permission", { mode: "approve" }, cookie);
+    expect((await post("/api/permission", { mode: "approve" }, cookie)).status).toBe(200);
     expect((await post("/api/permission", { mode: "auto" }, cookie)).status).toBe(400);
     expect((await read()).permission.mode).toBe("approve");
     expect((await post("/api/wallet/limited/plan", { hedgeUsd: 50 }, cookie)).status).toBe(400);

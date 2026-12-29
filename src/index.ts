@@ -9,6 +9,7 @@ import { getBot, listenForCommands, telegramEnabled } from "./telegram/bot.js";
 import { registerCommands } from "./telegram/commands.js";
 import { startGapMonitor } from "./market/monitor.js";
 import { startHedgeSafety } from "./hedge/safety.js";
+import { assertLocalCopy } from "./wallet/localCopy.js";
 import { startWebServer } from "./web/server.js";
 import { protectionPerUser, startProtection } from "./protection/engine.js";
 import { OWNER_ID, runAsUser } from "./users/context.js";
@@ -28,6 +29,9 @@ async function main() {
   if (isLiveMode && !signInRequired) {
     throw new Error("mainnet-live moves real money, so the dashboard has to ask for a password. Set REQUIRE_SIGN_IN=true: see docs/operations.md.");
   }
+
+  // Real money isn't open to other people yet, and a local address alone doesn't prove that it is a copy.
+  if (isLiveMode && config.HOSTED) await assertLocalCopy();
 
   // Everything this app writes is private to the account running it.
   process.umask(0o077);
@@ -65,8 +69,7 @@ async function main() {
   let stopSafety = () => {};
   let stopProtection = () => {};
   const stopWeb = startWebServer(settingsStore, protection, () => {
-    // Only the owner can have live hedges.
-    stopSafety = runAsUser(OWNER_ID, () => startHedgeSafety(settingsStore));
+    stopSafety = startHedgeSafety(settingsStore);
     stopProtection = startProtection(protection);
   });
 

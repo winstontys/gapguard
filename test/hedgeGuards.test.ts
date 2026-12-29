@@ -100,6 +100,7 @@ beforeEach(() => {
     SOLANA_WS_URL: "ws://127.0.0.1:1",
     MAX_USD_PER_HEDGE: "100",
     MAX_DAILY_USD: "500",
+    REAL_MONEY_MAX_OPEN_USD: "500",
     MIN_SECONDS_BETWEEN_HEDGES: "0",
     LOG_LEVEL: "silent",
     DATABASE_PATH: join(mkdtempSync(join(tmpdir(), "gapguard-")), "test.sqlite"),
@@ -127,6 +128,15 @@ describe("limits", () => {
     const app = await boot("mainnet-live");
     await app.expectRefused(app.hedge("open", 50), /limit on all open hedges/);
     await app.hedge("open", 40);
+  });
+
+  it("cap real money for everyone, whatever someone allowed themselves", async () => {
+    process.env.REAL_MONEY_MAX_OPEN_USD = "150";
+    s.settings = { ...s.settings, maxOpenUsd: 5_000 };
+    s.loanUsd = 100;
+    const app = await boot("mainnet-live");
+    await app.expectRefused(app.hedge("open", 60), /pass the \$150 limit/);
+    await app.hedge("open", 50);
   });
 
   it("cap simulated hedges too, at today's price, and free up when one closes", async () => {

@@ -227,11 +227,11 @@ export function unlinkTelegram(userId: number): void {
 const AT_ONCE = 8;
 
 /**
- * Runs `fn` as every active user, a few at a time. One user's failure never stops the others. Throws only if it
+ * Runs `fn` as every active user, or every one with `disabledToo`, a few at a time. One user's failure never stops the others. Throws only if it
  * failed for everyone, because then the fault is Afterbell's and not one account's.
  */
-export async function forEachUser(what: string, fn: (userId: number) => Promise<unknown>): Promise<void> {
-  const ids = getDb().prepare(`SELECT id FROM users WHERE disabled_ts IS NULL ORDER BY id`).pluck().all() as number[];
+export async function forEachUser(what: string, fn: (userId: number) => Promise<unknown>, { disabledToo = false } = {}): Promise<void> {
+  const ids = getDb().prepare(`SELECT id FROM users ${disabledToo ? "" : "WHERE disabled_ts IS NULL"} ORDER BY id`).pluck().all() as number[];
   const users = ids.length;
   const errors: unknown[] = [];
   const next = async (): Promise<void> => {

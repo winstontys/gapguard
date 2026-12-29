@@ -6,7 +6,7 @@ import { getGapReading, getPriceReading, type PriceReading } from "../market/gap
 import type { TokenPrice } from "../market/priceFeed.js";
 import { hedgePnlAt } from "../market/reconcileMath.js";
 import { assertNothingHalfFinished, simulatedOpenUsd } from "./openShorts.js";
-import { assertCanSign, assertOnlyOurLoans, currentHedgeWallet, leavesOnlyInterest, loanToClose, mayHoldOurSecurity, readHedgeAccounts, walletToClose } from "./wallets.js";
+import { assertCanSign, assertOnlyOurLoans, currentHedgeWallet, hedgeWalletMode, leavesOnlyInterest, loanToClose, mayHoldOurSecurity, readHedgeAccounts, walletToClose } from "./wallets.js";
 import { assertHedgeAllowed, assertLtvAllowed, assertOpenTotalAllowed, assertUnwindAllowed, RiskLimitError, WalletSpentError } from "./riskLimits.js";
 import { askedNow, stopsPressed, type AskedAt, type Settings } from "../settings.js";
 import { finishHedge, insertHedge, listHedgeFillsBetween, listPendingHedges } from "../portfolio/db.js";
@@ -20,7 +20,9 @@ import { currentUserId } from "../users/context.js";
 import { getRawTokenBalance } from "../wallet/balances.js";
 import { getConnection } from "../wallet/connection.js";
 import { sendBuilt, type BuiltTx, type HedgeWallet } from "../wallet/hedgeWallet.js";
-import { isLocalCopy } from "../wallet/localCopy.js";
+import { assertLocalCopy, isLocalCopy } from "../wallet/localCopy.js";
+import { redact } from "../redact.js";
+import { agreedToRisks } from "../users/risks.js";
 import { simulateRaw, TxRejectedError, type OnSigned } from "../wallet/send.js";
 
 export type HedgeSide = "open" | "unwind";
@@ -57,7 +59,7 @@ function usdcFromRaw(raw: bigint): string {
 }
 
 function errMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return redact(err instanceof Error ? err.message : String(err));
 }
 
 /** Quote for selling an xStock, refused if even its worst case is far below `referencePrice`. */
@@ -503,6 +505,16 @@ async function assertWarningsArrive(): Promise<void> {
   throw new RiskLimitError("connect Telegram and send it a test message first (under Account), so a warning about this hedge can reach you");
 }
 
+/** What has to be true of a user before real money moves for them. Closing never asks any of it. */
+async function assertReadyForRealMoney(): Promise<void> {
+  // Not open to other people yet. A local address alone doesn't prove that the money is fake.
+  if (config.HOSTED) await assertLocalCopy();
+  if (!config.TEST_WALLET && hedgeWalletMode() !== "none" && !agreedToRisks()) {
+    throw new RiskLimitError("read and accept the risks of hedging with real money first, next to your wallet on the dashboard");
+  }
+  await assertWarningsArrive();
+}
+
 /** Closes a person asks for. Anything not listed counts as automatic, which Stop always blocks. */
 const ASKED_BY_A_PERSON = new Set(["manual:web", "manual:telegram", "approved"]);
 
@@ -555,7 +567,7 @@ export async function recordHedge(
   };
   // Asked now so a refusal is quick. What counts is asking again below, in the same step as recording the hedge.
   assertAllowed();
-  if (isLiveMode && side === "open") await assertWarningsArrive();
+  if (isLiveMode && side === "open") await assertReadyForRealMoney();
 
   const gap = await readPrice(upperTicker, side);
   const entry = { xstockTicker: upperTicker, mint: xstock.mint, side, gapPctAtHedge: gap.gapPct, triggeredBy };

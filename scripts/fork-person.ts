@@ -1,12 +1,11 @@
 /** A person with a wallet and the dashboard open, for the scripts that run on a local copy of mainnet. */
-import { createPrivateKey, sign as edSign } from "node:crypto";
 import { Keypair, VersionedTransaction } from "@solana/web3.js";
 import { USDC_MINT } from "../src/hedge/jupiter.js";
 import { addHolding, getDb } from "../src/portfolio/db.js";
 import { answerApproval, declineApproval, pendingApproval } from "../src/wallet/approvals.js";
 import { getConnection } from "../src/wallet/connection.js";
 import { handleWalletRoute } from "../src/web/walletRoutes.js";
-import { giveTokens } from "./fork-setup.js";
+import { giveTokens, signWith } from "./fork-setup.js";
 
 export const user = Keypair.generate();
 export const userAddress = user.publicKey.toBase58();
@@ -33,10 +32,7 @@ setInterval(() => {
   try { answerApproval(p.id, signed); } catch { /* the refusal reaches whoever asked */ }
 }, 200).unref();
 
-export function signMessage(message: string, key = user): string {
-  const pkcs8 = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), key.secretKey.slice(0, 32)]);
-  return edSign(null, Buffer.from(message), createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" })).toString("base64");
-}
+export const signMessage = (message: string, key = user): string => signWith(key, message);
 
 export const post = (path: string, body: Record<string, unknown> = {}) => handleWalletRoute(`POST /api/wallet/${path}`, body) as Promise<any>;
 
@@ -53,4 +49,5 @@ export async function moveIn(ticker: string, xstockTicker: string): Promise<void
 export async function proveWallet(key = user): Promise<void> {
   const { message } = await post("prove/start", { address: key.publicKey.toBase58() });
   await post("prove/finish", { signature: signMessage(message, key), wallet: "Phantom" });
+  await post("risks/agree", { agreed: true });
 }

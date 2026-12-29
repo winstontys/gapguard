@@ -276,7 +276,8 @@ Afterbell can hedge part of your holdings through the hours your broker is close
 | Auto | It opens the hedge by itself, within your limits. |
 | Off | Alerts only. |
 
-**It only works in simulation.** In `mainnet-live` it does nothing, whatever the setting says.
+**With real money it never acts alone.** In `mainnet-live` it only suggests, and your own wallet has to approve opening and
+closing each hedge. The rest of this section describes practice mode.
 
 - **Which nights.** Before each close it forecasts the size of the coming gap from the stock's recent moves. It acts when
   that is in the top fifth of the past year, or every night if you choose so.
@@ -380,10 +381,15 @@ user is told when it runs low. It pays the network at most 0.0015 SOL extra per 
 Afterbell closes as much as the limit allows and the rest once it refills, and tells the user, who can also close the rest themselves.
 A higher limit would close more at once, but would let a stolen key take more.
 
+With your own wallet, automatic protection only suggests: hours before a risky night it tells you to have your wallet
+ready, just before the close it suggests the hedge, and after the reopening it reminds you to close it. Nothing opens or
+closes until you approve it in the wallet.
+
 Afterbell only closes loans it opened. It won't hedge from a wallet that already has a loan or money of its own
 in Kamino's xStocks market.
 
 `npm run fork:wallets -- approve|away|limited|cancel-open|night-approve|night-limited|own-loan|interest|broken-setup|low-sol|refused-buyback|price-jump` tests all of this on a local copy of mainnet, and
+`npm run fork:hosted` has two people use one hosted copy at the same time, each with their own wallet.
 `npm run fork:refusals` plays a thief with the key and shows what Solana refuses.
 
 ## Setup
@@ -450,8 +456,10 @@ against any non-local RPC, since it signs and sends real transactions.
   works"). Without Telegram, alerts appear only on the dashboard.
 - **LTV ceiling:** a short can't open above 60% LTV, regardless of config.
 - **The dashboard is loopback-only**, since its buttons can sign transactions. In `mainnet-live` it also
-  asks for a password. With `HOSTED=true` it is public, and live mode and
-  wallet keys are refused.
+  asks for a password. With `HOSTED=true` it is public, wallet keys are refused, and so is live mode unless Solana is a
+  local copy with fake money.
+- **Real money is capped.** Whatever limits someone sets, at most `REAL_MONEY_MAX_OPEN_USD` ($250) can be hedged at once
+  per user, and nobody can open a real hedge before accepting the risks on the dashboard.
 - Never commit `.env` or any wallet keypair JSON. Both are already gitignored.
 
 ## Security

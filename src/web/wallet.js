@@ -194,6 +194,23 @@
     }, "This wallet is confirmed as yours.");
   }
 
+  /** Goes with RISKS_VERSION in src/users/risks.ts: raise that when the meaning changes. */
+  function readRisks() {
+    page.ask(`<h2 id="dialogTitle">Before you use real money</h2>
+      <ul>
+        <li><b>You can lose money.</b> A hedge loses whenever the stock rises, and it costs money on most nights. It is insurance, not a way to earn.</li>
+        <li><b>It only protects shares you own.</b> Without them, it is a bet that the price will fall.</li>
+        <li><b>It locks up about 4 to 6 times its size</b> in USDC at a lender called Kamino. If the price jumps, the lender can sell part of that, and you don't get it back.</li>
+        <li><b>It stays open until you approve closing it.</b> Be at your wallet when the market reopens. Afterbell can't close it for you.</li>
+        <li><b>Things can break.</b> Afterbell, Kamino, Jupiter, Solana or the companies behind the tokens can fail or be hacked. Nobody promises to pay you back.</li>
+        <li><b>Your wallet stays yours.</b> Afterbell never holds your keys, and will never ask for your recovery phrase.</li>
+      </ul>
+      <p>For now, at most ${usd(hedging.mostOpenUsd)} can be hedged at once.</p>
+      <label class="tick"><input type="checkbox" required> I understand these risks, I can afford to lose this money, and I'm allowed to use these tokens where I live.</label>
+      <div class="choices"><button class="main" value="yes">I accept the risks</button><button class="quiet" value="" formnovalidate>Cancel</button></div>`,
+      () => run(() => page.api("/api/wallet/risks/agree", { agreed: true }), "Saved. Your wallet can now pay for hedges, one approval at a time."));
+  }
+
   /** Asks the server whether something is waiting for the wallet, and puts it in front of the user. */
   async function checkApproval() {
     if (!live() || !current) return;
@@ -327,6 +344,13 @@
         el("div", { className: "actions" }, button(paysFrom() ? "Use this wallet instead" : "Use it for hedges", prove, true)),
       ];
     }
+    if (!hedging.risksAgreed) {
+      return [
+        p("One step left before this wallet can pay for hedges: read what can go wrong with real money. You can close open hedges without it."),
+        el("div", { className: "actions" }, button("Read the risks", readRisks, true), button("Stop using this wallet", () =>
+          run(() => page.api("/api/wallet/forget", {}), "This wallet no longer pays for hedges."))),
+      ];
+    }
     const active = hedging.limited.find((w) => w.status === "active");
     const out = [];
     const holds = (w) => `${usd(w.usdc)} USDC and ${w.sol.toFixed(3)} SOL of yours, plus ${usd(w.securityUsd)} as security at Kamino`;
@@ -357,7 +381,8 @@
       const started = hedging.limited.some((w) => w.status === "creating");
       out.unshift(
         p(`${current.wallet.name} pays for your hedges and asks you each time: once to open one, and once more to close it.`),
-        p("A hedge stays open until you approve closing it. Keep this page open around the market's opening so your wallet can ask.", true),
+        p("A hedge stays open until you approve closing it. Have this page open just before the market closes, and again when it reopens, so your wallet can ask.", true),
+        location.protocol === "https:" ? p(`On your phone, open ${location.host} in the browser inside your wallet's own app, and sign in there.`, true) : null,
         hedging.separateAvailable ? null : p("Afterbell can't act on its own with real money yet. That needs a separate wallet, which is still being tested.", true));
       out.push(el("div", { className: "actions" }, hedging.separateAvailable && !started ? button("Let it act while I'm away", setUpLimited) : null, button("Stop using this wallet", () =>
         run(() => page.api("/api/wallet/forget", {}), "This wallet no longer pays for hedges."))));

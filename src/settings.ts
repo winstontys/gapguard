@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { config } from "./config.js";
+import { config, isLiveMode } from "./config.js";
 import { currentUserId } from "./users/context.js";
 import { getSettingsOverrides, setSettingOverride } from "./portfolio/db.js";
 
@@ -29,8 +29,12 @@ export class InvalidSettingError extends Error {}
 
 export type Settings = z.infer<typeof settingsSchema>;
 
+const ownOpenLimitUsd = (settings: Settings): number => settings.maxOpenUsd ?? settings.maxDailyUsd;
+
+/** The user's own limit, and with real money never more than this copy allows anyone. */
 export function openLimitUsd(settings: Settings): number {
-  return settings.maxOpenUsd ?? settings.maxDailyUsd;
+  const own = ownOpenLimitUsd(settings);
+  return isLiveMode ? Math.min(own, config.REAL_MONEY_MAX_OPEN_USD) : own;
 }
 
 /** Whether a change lets Afterbell hedge more, sooner or with less asking. Someone who got in must not be able to do that easily. */
@@ -88,7 +92,7 @@ export class SettingsStore {
   update(changes: Partial<Settings>): void {
     const updated = settingsSchema.parse({ ...this.get(), ...changes });
     if (updated.maxUsdPerHedge > updated.maxDailyUsd) throw new InvalidSettingError("The per-hedge limit can't be above the daily limit.");
-    if (updated.maxUsdPerHedge > openLimitUsd(updated)) throw new InvalidSettingError("The per-hedge limit can't be above the limit on all open hedges.");
+    if (updated.maxUsdPerHedge > ownOpenLimitUsd(updated)) throw new InvalidSettingError("The per-hedge limit can't be above the limit on all open hedges.");
     for (const [key, value] of Object.entries(changes)) setSettingOverride(key, value);
   }
 }

@@ -1,4 +1,5 @@
-import { config, isLiveMode } from "../config.js";
+import { appUrl, config } from "../config.js";
+import { redact } from "../redact.js";
 import { listBrokerAccounts } from "../brokerage/store.js";
 import { brokerageStatus } from "../brokerage/sync.js";
 import { recordHedge, type HedgeOutcome } from "../hedge/executor.js";
@@ -71,6 +72,12 @@ const UNREADABLE_CHECKS = 5;
 /** Noted per closed session once automatic mode has looked in the time in which hedges open, so a restart later on knows. */
 const WATCHED = "watched";
 
+const ONLY_PRACTICE = "Automatic protection only works in simulation for now.";
+/** A check that takes longer than this is stuck. */
+const STUCK_MS = 10 * 60_000;
+/** Noted per closed session once the user has been told to have their wallet ready. */
+const HEADS_UP = "heads-up";
+
 /** A request that can't be carried out, with a message meant for the user. */
 export class ProtectionError extends Error {}
 
@@ -107,8 +114,8 @@ export interface ProtectionDeps {
   /** Gives up on a message that didn't arrive. */
   forget: (retryKey: string) => void;
   walletMode: () => HedgeWalletMode;
-  /** False switches everything off, whatever the settings say. */
-  available: boolean;
+  /** False switches everything off, whatever the settings say. Left out, it depends on what pays for the hedges. */
+  available?: boolean;
 }
 
 const defaultDeps: ProtectionDeps = {
@@ -122,8 +129,6 @@ const defaultDeps: ProtectionDeps = {
   notify: notifyUser,
   forget: forgetAlert,
   walletMode: hedgeWalletMode,
-  // Simulation only for now. Hedging real money unattended needs more than this: see README.
-  available: !isLiveMode,
 };
 
 interface Candidate {
@@ -163,6 +168,8 @@ export class Protection {
   /** In automatic mode: why each stock that may have needed a hedge has none yet, for the closed session ending at `for`. */
   private missed = { for: 0, why: new Map<string, string>() };
   private queue: Promise<unknown> = Promise.resolve();
+  private waiting = 0;
+  private busySince: number | null = null;
 
   constructor(
     private readonly settingsStore: SettingsStore,
@@ -173,10 +180,28 @@ export class Protection {
     if (interrupted > 0) logger.warn({ interrupted }, "found proposals interrupted mid-hedge, not offering them again");
   }
 
+  /** Why nothing is suggested, or null. With real money every hedge needs a yes in the user's own wallet: nothing here may spend it unattended. */
+  private unavailable(): string | null {
+    if (this.deps.available !== undefined) return this.deps.available ? null : ONLY_PRACTICE;
+    const mode = this.deps.walletMode();
+    if (mode === "none") return "Connect your wallet and confirm it is yours. Then Afterbell can suggest hedges, and your wallet asks you before each one.";
+    return mode === "limited" ? ONLY_PRACTICE : null;
+  }
+
+  private assertAvailable(): void {
+    const why = this.unavailable();
+    if (why) throw new ProtectionError(why);
+  }
+
+  /** How long this user has had something going on, in ms. Waiting for their wallet counts. */
+  busyFor(): number {
+    return this.busySince === null ? 0 : Math.max(1, Date.now() - this.busySince);
+  }
+
   /** One pass: close what is due, then look for holdings that need a hedge. */
   tick(): Promise<void> {
     return this.exclusive(async () => {
-      if (!this.deps.available) return;
+      if (this.unavailable() !== null) return;
       const now = this.deps.now();
       await this.resend(now);
       await this.expire((p) => p.sessionEnd <= now);
@@ -200,7 +225,7 @@ export class Protection {
         await this.tellMissed();
         return this.expire((p) => p.sessionEnd === session.reopenAt);
       }
-      if (now < this.askFrom(session)) return;
+      if (now < this.askFrom(session)) return this.headsUp(wanted, session, settings);
       for (const candidate of wanted) {
         try {
           await this.check(candidate, session, settings);
@@ -217,6 +242,17 @@ export class Protection {
         if (this.unjudged.has(p.ticker) && (!decided || decided.status === "pending")) this.missed.why.set(p.ticker, "Its price or tonight's risk couldn't be read.");
       }
     });
+  }
+
+  /** Hours ahead, for someone who has to be at their wallet around the close. Nothing can be agreed to yet. */
+  private async headsUp(wanted: Candidate[], session: ClosedSession, settings: Settings): Promise<void> {
+    if (this.deps.now() < session.closeAt - ASK_BEFORE_CLOSE_MS || wasNoticed(session.reopenAt, HEADS_UP)) return;
+    const risky = wanted.filter((c) => this.plan(c, session, settings, false).kind === "hedge").map((c) => c.position.ticker);
+    if (risky.length === 0) return;
+    markNoticed(session.reopenAt, HEADS_UP);
+    const minutes = Math.round((session.closeAt - OPEN_BEFORE_CLOSE_MS - this.deps.now()) / 60_000);
+    const wait = minutes >= 90 ? `${Math.round(minutes / 60)} hours` : `${minutes} minutes`;
+    await this.tell(`heads-up:${session.reopenAt}`, `*Tonight looks risky for ${risky.join(", ")}*\nIn about ${wait}, just before the close, Afterbell will suggest a hedge. Your wallet has to approve it, so have it ready then. You can also approve up to two hours after the close.`);
   }
 
   private shortShares(xstockTicker: string): number {
@@ -263,7 +299,7 @@ export class Protection {
     // Noted before waiting for a turn and for a price.
     const asked = askedNow(this.settingsStore.get());
     return this.exclusive(async () => {
-      if (!this.deps.available) throw new ProtectionError("Automatic protection only works in simulation for now.");
+      this.assertAvailable();
       const proposal = this.requireUndecided(id);
       if (proposal.side === "unwind") return this.runUnwind(proposal, asked);
       const now = this.deps.now();
@@ -307,15 +343,15 @@ export class Protection {
       reopenAt,
       /** What hedging costs in a year at these settings, before anything hedges gain or lose. */
       yearlyCostUsd: this.tonight.size > 0 ? yearlyCostUsd([...this.tonight].map(([ticker, t]) => ({ ticker, valueUsd: t.valueUsd })), settings) : null,
-      available: this.deps.available,
-      unavailableReason: this.deps.available ? null : "Automatic protection only works in simulation for now.",
+      available: this.unavailable() === null,
+      unavailableReason: this.unavailable(),
       note: this.note(),
       failure: this.failure(),
     };
   }
 
   proposalsView(): Array<Record<string, unknown>> {
-    if (!this.deps.available) return [];
+    if (this.unavailable() !== null) return [];
     return [...listPendingProposals(), ...listApprovedProposals()]
       .filter((p) => p.side === "unwind" || p.sessionEnd > this.deps.now())
       .map((p) => ({
@@ -354,7 +390,7 @@ export class Protection {
     const proposal = this.undecidedOpens().find((p) => p.xstockTicker === xstockTicker);
     if (proposal?.status === "approved") return view("planned", "Will be hedged at the close");
     if (proposal) return view("proposed", "A hedge is waiting for your answer");
-    if (!this.deps.available || this.settingsStore.get().protectionMode === "off") return view("none", "Alerts only");
+    if (this.unavailable() !== null || this.settingsStore.get().protectionMode === "off") return view("none", "Alerts only");
     return view("watching", "Checked before every close");
   }
 
@@ -374,7 +410,7 @@ export class Protection {
 
   /** A hedge that broke off needs a person whatever the mode, and even while paused. */
   private failure(): string | null {
-    if (!this.deps.available) return null;
+    if (this.unavailable() !== null) return null;
     const failed = listFailedProposals(this.deps.now());
     if (failed.length === 0) return null;
     return `The ${failed.map((p) => p.ticker).join(" and ")} hedge failed and won't be tried again. Check your open hedges. ${failed.at(-1)?.blockedReason ?? ""}`.trim();
@@ -382,7 +418,7 @@ export class Protection {
 
   private note(): string | null {
     const s = this.settingsStore.get();
-    if (!this.deps.available) return null;
+    if (this.unavailable() !== null) return null;
     if (s.paused) return "Paused. Nothing opens or closes by itself. You can still close open hedges yourself.";
     const failure = this.failure();
     if (failure) return failure;
@@ -477,7 +513,7 @@ export class Protection {
     } else {
       id = insertProposal(draft, now);
       logger.info({ id, ticker: position.ticker, usdAmount: draft.usdAmount, auto }, "hedge proposed");
-      if (!auto || plan.needsPerson) await this.deps.notify(describeProposal(id, draft, canOpen));
+      if (!auto || plan.needsPerson) await this.deps.notify(describeProposal(id, draft, canOpen, this.canActAlone() ? undefined : appUrl));
     }
     if (auto && !plan.needsPerson) await this.tryRun(id, "auto", position.ticker);
   }
@@ -510,7 +546,7 @@ export class Protection {
   }
 
   private async run(id: number, by: "user" | "auto"): Promise<HedgeOutcome & { heldDownBy: string | null }> {
-    if (!this.deps.available) throw new ProtectionError("Automatic protection only works in simulation for now.");
+    this.assertAvailable();
     const proposal = this.requireUndecided(id, true);
     const settings = this.settingsStore.get();
     if (settings.paused) throw new ProtectionError("Afterbell is paused. Resume it first.");
@@ -697,7 +733,7 @@ export class Protection {
     if (existing) refreshProposal(existing.id, { ...draft, blockedReason: existing.blockedReason });
     const id = existing?.id ?? insertProposal(draft, now);
     if (now - (this.reminded.get(xstockTicker) ?? -Infinity) < REMIND_EVERY_MS) return;
-    const text = `*Close the ${ticker} hedge?*\n${escapeMd(draft.reason)}\n/approve ${id} closes it. Your wallet will ask you to confirm.`;
+    const text = `*Close the ${ticker} hedge?*\n${escapeMd(draft.reason)}\nTo close it, open Afterbell where your wallet is: ${escapeMd(appUrl)}`;
     if (await this.deps.notify(text, `close:${id}`)) this.reminded.set(xstockTicker, now);
   }
 
@@ -747,23 +783,29 @@ export class Protection {
 
   /** One thing at a time, so an approval can't land in the middle of a check and spend the same limit twice. */
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(fn, fn);
+    this.waiting++;
+    this.busySince ??= Date.now();
+    const result = this.queue.then(fn, fn).finally(() => {
+      this.busySince = --this.waiting > 0 ? Date.now() : null;
+    });
     this.queue = result.catch(() => undefined);
     return result;
   }
 }
 
-function sentence(text: string): string {
+function sentence(message: string): string {
+  const text = redact(message);
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}${text.endsWith(".") ? "" : "."}`;
 }
 
-export function describeProposal(id: number, p: Pick<Proposal, "ticker" | "usdAmount" | "costUsd" | "reason" | "blockedReason">, now: boolean): string {
+/** `walletAt` is where the user has to go when their own wallet pays, because a chat can't sign for it. */
+export function describeProposal(id: number, p: Pick<Proposal, "ticker" | "usdAmount" | "costUsd" | "reason" | "blockedReason">, now: boolean, walletAt?: string): string {
   return [
     `*Hedge ${p.ticker} ${now ? "until the next open" : "tonight"}?*`,
     // Broker account labels contain asterisks, which would break the message.
     escapeMd([p.reason, p.blockedReason].filter(Boolean).join(" ")),
-    `Yes shorts ${usd(p.usdAmount)} ${now ? "now" : "just before the close"} and closes it when the market reopens. It costs about ${usd(p.costUsd)}, and it loses what the stock gains if it rises.`,
-    `/approve ${id} or /decline ${id}`,
+    `Yes shorts ${usd(p.usdAmount)} ${now ? "now" : "just before the close"} and ${walletAt ? "stays open until you approve closing it, once the market reopens" : "closes it when the market reopens"}. It costs about ${usd(p.costUsd)}, and it loses what the stock gains if it rises.`,
+    walletAt ? `This is real money. To approve, open Afterbell where your wallet is: ${escapeMd(walletAt)}` : `/approve ${id} or /decline ${id}`,
   ].join("\n");
 }
 
@@ -779,18 +821,19 @@ export function protectionPerUser(settingsStore: SettingsStore, deps: Partial<Pr
 }
 
 export function startProtection(protection: () => Protection): () => void {
-  let running = false;
+  // Somebody may be waiting at their wallet for a minute. That holds up their own next check, and nobody else's.
+  const check = async () => {
+    const mine = protection();
+    const busy = mine.busyFor();
+    if (busy > STUCK_MS) throw new Error("the last check never finished");
+    if (busy === 0) await mine.tick();
+  };
   const run = () => {
-    if (running) return;
-    running = true;
-    forEachUser("protection check", () => protection().tick())
+    forEachUser("protection check", check)
       .then(() => health.ok("protection"))
       .catch((err) => {
         health.failed("protection", err);
         logger.error({ err }, "protection check failed");
-      })
-      .finally(() => {
-        running = false;
       });
   };
   run();
