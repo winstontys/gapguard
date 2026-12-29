@@ -11,8 +11,6 @@ vi.hoisted(() => {
     WALLET_KEYPAIR_PATH: "",
     SOLANA_RPC_URL: "http://127.0.0.1:1",
     SOLANA_WS_URL: "ws://127.0.0.1:1",
-    TELEGRAM_BOT_TOKEN: "",
-    TELEGRAM_OWNER_CHAT_ID: "",
     MAX_USD_PER_HEDGE: "100",
     MAX_DAILY_USD: "500",
     MIN_SECONDS_BETWEEN_HEDGES: "0",

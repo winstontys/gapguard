@@ -1,4 +1,4 @@
-import type { Reconciliation } from "../market/reconcile.js";
+import type { Reconciliation } from "./market/reconcile.js";
 
 export function usd(n: number): string {
   return n.toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -12,26 +12,9 @@ export function pct(n: number): string {
   return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
 }
 
-/** Escapes Telegram legacy-Markdown control characters in text we don't control, like API error bodies. */
+/** Keeps marks like * in text we don't control, such as an account label, from being read as bold: see plainText in alerts.ts. */
 export function escapeMd(text: string): string {
   return text.replace(/[_*`[]/g, "\\$&");
-}
-
-/** Telegram refuses anything over 4,096 characters. */
-const MAX_MESSAGE = 4_000;
-
-/** Cuts a long message between paragraphs, else between lines, so no bold text is cut in half. */
-export function splitMessage(text: string, max = MAX_MESSAGE): string[] {
-  const parts: string[] = [];
-  let rest = text;
-  while (rest.length > max) {
-    const head = rest.slice(0, max + 1);
-    const at = [head.lastIndexOf("\n\n"), head.lastIndexOf("\n")].find((i) => i > 0) ?? max;
-    parts.push(rest.slice(0, at));
-    rest = rest.slice(at).replace(/^\n+/, "");
-  }
-  if (rest || parts.length === 0) parts.push(rest);
-  return parts;
 }
 
 const nyTime = new Intl.DateTimeFormat("en-US", {

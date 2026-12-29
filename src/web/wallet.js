@@ -352,7 +352,10 @@
       ];
     }
     const active = hedging.limited.find((w) => w.status === "active");
-    const out = [];
+    const out = hedging.notified ? [] : [
+      p("Turn on notifications before you hedge, so that a warning can reach you when this page is closed. A wallet app's own browser can't show them: use Afterbell in Chrome, Edge, Firefox or Safari, on any device."),
+      el("div", { className: "actions" }, button("Turn on notifications", page.turnOnNotifications, true)),
+    ];
     const holds = (w) => `${usd(w.usdc)} USDC and ${w.sol.toFixed(3)} SOL of yours, plus ${usd(w.securityUsd)} as security at Kamino`;
     for (const w of hedging.limited) {
       const on = w.status === "active", unfinished = w.status === "creating";

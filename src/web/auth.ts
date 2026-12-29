@@ -5,7 +5,6 @@ import { appUrl, config, isLiveMode, signInRequired } from "../config.js";
 import { assertSafeToForget, betweenHedges } from "../hedge/wallets.js";
 import { forgetConnections } from "../brokerage/sync.js";
 import { logger } from "../logger.js";
-import { botName, telegramChatOf, telegramEnabled, telegramWorks, testTelegram } from "../telegram/bot.js";
 import { currentUserId, OWNER_ID } from "../users/context.js";
 import { seal, unseal } from "../users/crypto.js";
 import { checkTwoFactor, finishTwoFactor, hasTwoFactor, startTwoFactor, stopTwoFactor } from "../users/totp.js";
@@ -26,7 +25,6 @@ import {
   setPassword,
   signUp,
   startSession,
-  unlinkTelegram,
   type Session,
 } from "../users/users.js";
 import { AtOnce, RateLimit, RequestError } from "./rateLimit.js";
@@ -226,21 +224,6 @@ export async function handleAccount(route: string, body: Body, session: Session,
       logger.warn({ userId }, "two-factor turned off");
       return { stopped: true };
 
-    case "POST /api/account/telegram":
-      // Commands from a linked chat can raise limits and hedge.
-      requireConfirmed(session);
-      if (!telegramEnabled) throw new AccountError("Telegram isn't set up here.");
-      if (!config.HOSTED) throw new AccountError("On this copy the Telegram chat is set in .env.");
-      return { bot: await botName(), code: issueCode("telegram", userId, 15 * MINUTE) };
-
-    case "POST /api/account/telegram/test":
-      await testTelegram(userId);
-      return { sent: true };
-
-    case "POST /api/account/telegram/remove":
-      unlinkTelegram(userId);
-      return { removed: true };
-
     case "POST /api/account/delete":
       requireConfirmed(session);
       if (userId === OWNER_ID) throw new AccountError("The owner's account can't be deleted.");
@@ -265,8 +248,5 @@ export function accountView(): Record<string, unknown> | null {
     hosted: config.HOSTED,
     owner: userId === OWNER_ID,
     twoFactor: hasTwoFactor(userId),
-    // On a one-person copy the chat is set in .env. It only matters that there is none where hedges are real.
-    telegram: telegramEnabled ? (!config.HOSTED ? "fixed" : telegramChatOf(userId) ? "linked" : "available") : isLiveMode ? "missing" : null,
-    telegramWorks: telegramWorks(userId),
   };
 }

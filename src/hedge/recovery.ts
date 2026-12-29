@@ -77,7 +77,7 @@ async function recoverOne(hedge: PendingHedge, settings: Settings, now: number):
     attempts.delete(hedge.id);
     return stop(
       hedge,
-      `recovery failed ${tried} times. Check the position with /status; /unwind ${hedge.xstockTicker} all repays and closes it. Last error: ${message}`
+      `recovery failed ${tried} times. Look at your open hedges in Afterbell and close it there to repay the loan. Last error: ${message}`
     );
   }
 }
@@ -187,7 +187,7 @@ async function recoverOpen(hedge: PendingHedge, settings: Settings, now: number)
     return stop(
       hedge,
       `${qty.toFixed(6)} ${xstock.ticker} was borrowed but not sold, so you are NOT hedged. The request is too old to finish at today's price. ` +
-        `/unwind ${xstock.ticker} all repays the loan, then /hedge again if you still want it.`
+        `Close the hedge to repay the loan, then hedge again if you still want it.`
     );
   }
   const why = needsPerson(wallet, settings);
@@ -209,7 +209,7 @@ async function recoverUnwind(hedge: PendingHedge, settings: Settings): Promise<R
 
   const landed = steps.filter((s) => s.status === "confirmed");
   if (landed.length === 0) {
-    return stop(hedge, `no transaction in it went through. Check /status; /unwind ${xstock.ticker} again closes whatever is still open.`);
+    return stop(hedge, `no transaction in it went through. Close the hedge again if it is still open.`);
   }
 
   // The first landed step carries the size and price the owner's unwind actually got.
@@ -233,7 +233,7 @@ async function recoverUnwind(hedge: PendingHedge, settings: Settings): Promise<R
     return complete(hedge, fill, "the loan is repaid");
   }
   if (closeAll && debt > targetQty * 1.02) {
-    return stop(hedge, `the loan is now larger than the one being closed, so it was left alone. /unwind ${xstock.ticker} all closes it.`);
+    return stop(hedge, `the loan is now larger than the one being closed, so it was left alone. Close the hedge in Afterbell to end it.`);
   }
   const why = needsPerson(wallet, settings);
   if (why) return stop(hedge, `the ${xstock.ticker} hedge is only partly closed. ${why} Close it again to finish.`);

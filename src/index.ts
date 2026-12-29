@@ -5,8 +5,6 @@ import { holdInstanceLock } from "./instanceLock.js";
 import { logger } from "./logger.js";
 import { SettingsStore } from "./settings.js";
 import { getDb } from "./portfolio/db.js";
-import { getBot, listenForCommands, telegramEnabled } from "./telegram/bot.js";
-import { registerCommands } from "./telegram/commands.js";
 import { startGapMonitor } from "./market/monitor.js";
 import { startHedgeSafety } from "./hedge/safety.js";
 import { assertLocalCopy } from "./wallet/localCopy.js";
@@ -22,7 +20,7 @@ import { watchedSince } from "./ops/watched.js";
 import { getMarketState, formatCountdown } from "./market/clock.js";
 
 async function main() {
-  logger.info({ mode: config.RUN_MODE, telegram: telegramEnabled }, "starting gapguard");
+  logger.info({ mode: config.RUN_MODE }, "starting gapguard");
 
   // Checked here and not with the other settings, so the scripts that test live hedges on a local copy of
   // Solana, which never open a dashboard, need no exception that could be misused.
@@ -85,7 +83,6 @@ async function main() {
     stopProtection();
     stopSafety();
     stopWeb();
-    if (telegramEnabled) void getBot().stop();
     process.exit(0);
   }
 
@@ -94,23 +91,7 @@ async function main() {
     ? `Market is open (closes in ${formatCountdown(market.msUntilNextTransition)}).`
     : `Market is closed (reopens in ${formatCountdown(market.msUntilNextTransition)}).`;
 
-  if (!telegramEnabled) {
-    logger.warn(`Telegram not configured - running dashboard only on ${appUrl}. ${status}`);
-    return;
-  }
-
-  registerCommands(settingsStore, protection);
-  await runAsUser(OWNER_ID, () =>
-    notifyUser(
-      [
-        `Afterbell started in *${config.RUN_MODE}* mode.`,
-        status,
-        `Dashboard: ${appUrl}`,
-        "Add holdings with /holdings add <TICKER> <SHARES>.",
-      ].join("\n")
-    )
-  );
-  await listenForCommands();
+  logger.info(`running on ${appUrl}. ${status}`);
 }
 
 main().catch((err) => {

@@ -1,6 +1,6 @@
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import { escapeMd } from "../telegram/format.js";
+import { escapeMd } from "../format.js";
 import { awake, LOOK_EVERY_MS } from "./awake.js";
 
 /** What Afterbell depends on. Each reports in as it works or fails; nothing here makes requests of its own. */
@@ -12,7 +12,7 @@ const PARTS = {
   database: { name: "Saving to the database", effect: "Prices, hedges and settings may not be saved. The disk may be full." },
   loans: { name: "Checking open hedges on Solana", effect: "Nobody can be warned before a hedge is liquidated until this is fixed." },
   broker: { name: "Reading your brokerage account", effect: "The last known holdings are still used." },
-  telegram: { name: "Telegram", effect: "Alerts only appear on the dashboard and in the log." },
+  notifications: { name: "Browser notifications", effect: "Alerts only appear on the dashboard and in the log." },
 } as const;
 export type Part = keyof typeof PARTS;
 

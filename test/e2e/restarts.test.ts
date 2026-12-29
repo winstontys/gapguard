@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { telegramEnv } from "./app.js";
+import { pushEnv } from "./app.js";
 import { app, world, weekend, reopen, state, proposal, shorts, closedTrade, MORNING, EVENING, MONDAY_OPEN, MINUTE } from "./weekend.js";
 
 describe("when the app is killed", () => {
@@ -47,7 +47,7 @@ describe("when the app is killed", () => {
   });
 
   it("does not repeat a gap alert or the reopening report", async () => {
-    await weekend(telegramEnv);
+    await weekend(pushEnv);
     const heard = (what: RegExp) => world.messages.filter((m) => what.test(m.text)).length;
     const alert = /Gap alert: QQQX/;
     const report = /here's what happened while it was closed/;
@@ -71,7 +71,7 @@ describe("when the app is killed", () => {
   });
 
   it("still sends the reopening report when it was off as the market opened", async () => {
-    await weekend(telegramEnv);
+    await weekend(pushEnv);
     await app.start(MORNING);
     // Imported from the broker before the weekend's end.
     await app.until("the holdings", async () => (await state()).holdings.length > 0);

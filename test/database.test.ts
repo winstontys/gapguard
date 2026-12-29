@@ -14,7 +14,6 @@ const dir = vi.hoisted(() => {
     MIN_SECONDS_BETWEEN_HEDGES: "0",
     ENCRYPTION_KEY: "",
     ENCRYPTION_KEY_OLD: "",
-    TELEGRAM_BOT_TOKEN: "",
     BACKUP_DIR: "",
     BACKUPS_KEPT: "3",
     DATABASE_PATH: `${made}/gapguard.sqlite`,

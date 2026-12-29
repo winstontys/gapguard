@@ -13,7 +13,7 @@ import { dueMigrations } from "./portfolio/migrate.js";
 import { OWNER_ID } from "./users/context.js";
 import { resealSecrets } from "./users/secrets.js";
 import { hasTwoFactor, stopTwoFactor } from "./users/totp.js";
-import { checkedEmail, dropCodes, findUserByEmail, issueCode, listUsers, setDisabled, setEmail, unlinkTelegram, type User } from "./users/users.js";
+import { checkedEmail, dropCodes, findUserByEmail, issueCode, listUsers, setDisabled, setEmail, type User } from "./users/users.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -93,9 +93,7 @@ async function run(command: string | undefined, argument: string | undefined): P
     case "reset-2fa": {
       const user = userWith(argument);
       stopTwoFactor(user.id);
-      dropCodes("telegram", user.id);
-      unlinkTelegram(user.id);
-      return "Two-factor sign-in is off for that account, and its Telegram chat is unlinked.";
+      return "Two-factor sign-in is off for that account.";
     }
     case "disable":
     case "enable": {

@@ -197,7 +197,7 @@ describe("Pause", () => {
     expect(app.listHedgeSteps(1).map((step) => step.status)).toEqual(["failed"]);
   });
 
-  it.each(["manual:web", "manual:telegram", "approved"])("lets a person close after Stop (%s), and still opens nothing", async (by) => {
+  it.each(["manual:web", "approved"])("lets a person close after Stop (%s), and still opens nothing", async (by) => {
     s.debt = 50_000_000n;
     s.settings = { ...s.settings, paused: true };
     const app = await boot("mainnet-live");
@@ -250,39 +250,6 @@ describe("Pause", () => {
     // Asked for after Stop, it goes ahead.
     await protection.approve(id);
     expect(getProposal(id)!.status).toBe("executed");
-  });
-
-  it("cancels a live /unwind when Stop is pressed while its first reply is being sent", async () => {
-    Object.assign(process.env, { TELEGRAM_BOT_TOKEN: "1:token", TELEGRAM_OWNER_CHAT_ID: "5" });
-    s.debt = 50_000_000n;
-    await boot("mainnet-live");
-    const [{ getBot }, { registerCommands }, { SettingsStore }] = await Promise.all([import("../src/telegram/bot.js"), import("../src/telegram/commands.js"), import("../src/settings.js")]);
-    const store = new SettingsStore();
-    registerCommands(store, (() => ({})) as never);
-    const bot = getBot();
-    bot.botInfo = { id: 1, is_bot: true, first_name: "g", username: "g_bot" } as never;
-    const replies: string[] = [];
-    let stopOnReply = true;
-    bot.api.config.use(async (_prev, _method, payload) => {
-      const { text } = payload as { text: string };
-      if (text.startsWith("Executing") && stopOnReply) store.set("paused", true);
-      replies.push(text);
-      return { ok: true, result: {} } as never;
-    });
-    let n = 0;
-    const unwind = async () => {
-      const from = { id: 5, is_bot: false, first_name: "x" };
-      await bot.handleUpdate({ update_id: ++n, message: { message_id: n, date: Math.floor(Date.now() / 1000), chat: { id: 5, type: "private", first_name: "x" }, from, text: "/unwind QQQ 20", entities: [{ type: "bot_command", offset: 0, length: 7 }] } } as never);
-      await vi.waitFor(() => expect(replies.at(-1)).not.toMatch(/^Executing/));
-      return replies.at(-1)!;
-    };
-    expect(await unwind()).toMatch(/Refused: hedging is paused/);
-    expect(s.ops).toEqual([]);
-    stopOnReply = false;
-    replies.push("Executing"); // so the wait above is for this command's own answer
-    expect(await unwind()).not.toMatch(/Refused/);
-    expect(s.ops.at(-1)).toBe("repay");
-    Object.assign(process.env, { TELEGRAM_BOT_TOKEN: "", TELEGRAM_OWNER_CHAT_ID: "" });
   });
 
   it("does not leave a loan unsold when it comes after the borrow", async () => {

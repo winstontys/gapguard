@@ -18,7 +18,7 @@ import { askedNow, type AskedAt, type Settings, type SettingsStore } from "../se
 import { currentUserId } from "../users/context.js";
 import { forEachUser } from "../users/users.js";
 import { forgetAlert, notifyUser } from "../alerts.js";
-import { escapeMd, usd } from "../telegram/format.js";
+import { escapeMd, usd } from "../format.js";
 import type { GapRisk } from "../strategy/risk.js";
 import {
   ASK_BEFORE_CLOSE_MS,
@@ -574,7 +574,7 @@ export class Protection {
       // Something the user couldn't have known when they said yes.
       moveProposal(id, "approved", "pending", now);
       setBlockedReason(id, plan.needsPerson);
-      await this.deps.notify(`*Still hedge ${proposal.ticker}?*\n${escapeMd(plan.needsPerson)}\n/approve ${id} or /decline ${id}`);
+      await this.deps.notify(`*Still hedge ${proposal.ticker}?*\n${escapeMd(plan.needsPerson)}\nOpen Afterbell to answer.`);
       throw new ProtectionError(plan.needsPerson);
     }
 
@@ -798,14 +798,14 @@ function sentence(message: string): string {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}${text.endsWith(".") ? "" : "."}`;
 }
 
-/** `walletAt` is where the user has to go when their own wallet pays, because a chat can't sign for it. */
+/** `walletAt` is where the user has to go when their own wallet pays, because a notification can't sign for it. */
 export function describeProposal(id: number, p: Pick<Proposal, "ticker" | "usdAmount" | "costUsd" | "reason" | "blockedReason">, now: boolean, walletAt?: string): string {
   return [
     `*Hedge ${p.ticker} ${now ? "until the next open" : "tonight"}?*`,
     // Broker account labels contain asterisks, which would break the message.
     escapeMd([p.reason, p.blockedReason].filter(Boolean).join(" ")),
     `Yes shorts ${usd(p.usdAmount)} ${now ? "now" : "just before the close"} and ${walletAt ? "stays open until you approve closing it, once the market reopens" : "closes it when the market reopens"}. It costs about ${usd(p.costUsd)}, and it loses what the stock gains if it rises.`,
-    walletAt ? `This is real money. To approve, open Afterbell where your wallet is: ${escapeMd(walletAt)}` : `/approve ${id} or /decline ${id}`,
+    walletAt ? `This is real money. To approve, open Afterbell where your wallet is: ${escapeMd(walletAt)}` : "Open Afterbell to answer.",
   ].join("\n");
 }
 

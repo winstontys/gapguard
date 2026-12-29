@@ -52,11 +52,8 @@ const envSchema = z
     TEST_WALLET: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
     WALLET_PRIVATE_KEY: z.string().optional().default(""),
     WALLET_KEYPAIR_PATH: z.string().optional().default(""),
-    // Optional: leave both blank to run the dashboard and monitor without a Telegram bot.
-    TELEGRAM_BOT_TOKEN: z.string().default(""),
-    TELEGRAM_OWNER_CHAT_ID: z.string().default(""),
-    // Only for a self-hosted Bot API server, or a stand-in when testing.
-    TELEGRAM_API_ROOT: secureUrl.default("https://api.telegram.org"),
+    // Testing only: notifications may also be sent to this local address, which stands in for a browser's push service.
+    PUSH_STAND_IN: z.literal("").or(secureUrl.refine((value) => LOCAL_HOSTS.includes(new URL(value).hostname), "PUSH_STAND_IN has to be a local address")).default(""),
     DATABASE_PATH: z.string().default("./data/gapguard.sqlite"),
     /** Daily copies of the database go here. Blank: a "backups" folder beside the database. */
     BACKUP_DIR: z.string().default(""),

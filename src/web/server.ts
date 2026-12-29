@@ -62,7 +62,7 @@ import { listSupportedUnderlyingTickers, resolveXStockFor } from "../xstocks/und
 import { getRawTokenBalance, getSolBalance } from "../wallet/balances.js";
 import { handleWalletRoute } from "./walletRoutes.js";
 import { WalletAddressError, WalletBalanceError } from "../wallet/userWallet.js";
-import { telegramChatOf, telegramEnabled } from "../telegram/bot.js";
+import { addDevice, confirmTest, notificationsView, removeDevice, sendTest } from "../notify/devices.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -243,7 +243,7 @@ async function buildState(settingsStore: SettingsStore, protection: Protection):
     mode: config.RUN_MODE,
     live: isLiveMode,
     walletMode: hedgeWalletMode(),
-    telegram: telegramEnabled && telegramChatOf(currentUserId()) !== null,
+    notifications: notificationsView(currentUserId()),
     account: accountView(),
     market: {
       isOpen: market.isOpen,
@@ -293,6 +293,11 @@ const PAGES: Record<string, { file: string; type: string }> = {
   "GET /account.js": { file: "account.js", type: "text/javascript" },
   "GET /welcome": { file: "welcome.html", type: "text/html" },
   "GET /welcome.js": { file: "welcome.js", type: "text/javascript" },
+  "GET /sw.js": { file: "sw.js", type: "text/javascript" },
+  "GET /manifest.webmanifest": { file: "manifest.webmanifest", type: "application/manifest+json" },
+  "GET /icon-180.png": { file: "icon-180.png", type: "image/png" },
+  "GET /icon-192.png": { file: "icon-192.png", type: "image/png" },
+  "GET /icon-512.png": { file: "icon-512.png", type: "image/png" },
   "GET /login": { file: "login.html", type: "text/html" },
   "GET /login.js": { file: "login.js", type: "text/javascript" },
   "GET /style.css": { file: "style.css", type: "text/css" },
@@ -303,7 +308,7 @@ const PAGES: Record<string, { file: string; type: string }> = {
 /** These hold no personal data, and are what someone needs in order to sign in. */
 const SIGN_IN_PAGES = new Set(["GET /login", "GET /login.js"]);
 /** The same for everyone, signed in or not: the introduction and the look. */
-const OPEN_PAGES = new Set(["GET /welcome", "GET /welcome.js", ...Object.keys(PAGES).filter((route) => /\.(css|woff2)$/.test(route))]);
+const OPEN_PAGES = new Set(["GET /welcome", "GET /welcome.js", "GET /sw.js", ...Object.keys(PAGES).filter((route) => /\.(css|woff2|png|webmanifest)$/.test(route))]);
 /** Says only that this browser has been past the introduction. */
 const WELCOMED_COOKIE = "gapguard-welcomed=1";
 
@@ -317,7 +322,7 @@ function isNewHere(req: IncomingMessage, url: URL): boolean {
 const perUser = new RateLimit(240, 60_000);
 /** Each of these makes requests to someone else's service. */
 const outside = new RateLimit(20, 10 * 60_000);
-const OUTSIDE_ROUTES = new Set(["/api/brokerage/sync", "/api/brokerage/connect", "/api/wallet/balance", "/api/account/telegram", "/api/account/telegram/test"]);
+const OUTSIDE_ROUTES = new Set(["/api/brokerage/sync", "/api/brokerage/connect", "/api/wallet/balance", "/api/notifications/test"]);
 
 /** Linking a wallet, or giving Afterbell its own way into one. Taking that away again never needs a password. */
 const WALLET_ROUTES_CONFIRMED = new Set(["/api/wallet/prove/finish", "/api/wallet/risks/agree", "/api/wallet/limited/create", "/api/wallet/limited/resume"]);
@@ -338,6 +343,7 @@ const CONTENT_SECURITY_POLICY = [
   "font-src 'self'",
   "img-src 'self' data:",
   "connect-src 'self'",
+  "manifest-src 'self'",
   "base-uri 'none'",
   "form-action 'self'",
   "frame-ancestors 'none'",
@@ -462,6 +468,23 @@ async function handleApi(
     return { maxUsdPerHedge, maxDailyUsd, maxOpenUsd: openLimitUsd(saved), gapAlertThresholdPct };
   }
 
+  if (url.pathname.startsWith("/api/notifications/")) {
+    const userId = currentUserId();
+    switch (url.pathname) {
+      case "/api/notifications/on":
+        return addDevice(userId, body.subscription, session?.token ?? null);
+      case "/api/notifications/test":
+        await sendTest(userId, body.endpoint);
+        return { sent: true };
+      case "/api/notifications/seen":
+        confirmTest(userId, body.endpoint);
+        return { works: true };
+      case "/api/notifications/off":
+        removeDevice(userId, body.endpoint);
+        return { off: true };
+    }
+  }
+
   if (url.pathname === "/api/pause") {
     const paused = Boolean(body.paused);
     // Stopping is always one press. Starting again lets hedges run.
@@ -487,7 +510,7 @@ async function finishMoomoo(url: URL, res: ServerResponse): Promise<void> {
 }
 
 /**
- * The dashboard: the same state and actions as the Telegram bot. A one-person copy binds to 127.0.0.1
+ * The dashboard. A one-person copy binds to 127.0.0.1
  * and answers only this computer, as its owner, who signs in first if REQUIRE_SIGN_IN is on. With HOSTED on it answers everyone at PUBLIC_URL, and
  * a session decides whose data they get.
  */
@@ -506,8 +529,8 @@ export function startWebServer(settingsStore: SettingsStore, protection: () => P
       if (route === "GET /" && !session && isNewHere(req, url)) return redirect(res, "/welcome");
       if (signInRequired && !session && !SIGN_IN_PAGES.has(route) && !OPEN_PAGES.has(route)) return redirect(res, "/login");
       if (!signInRequired && SIGN_IN_PAGES.has(route)) return redirect(res, "/");
-      const font = page.type.startsWith("font/");
-      res.writeHead(200, { "Content-Type": font ? page.type : `${page.type}; charset=utf-8`, "Cache-Control": font ? "max-age=604800" : "no-cache" });
+      const fixed = /^(font|image)\//.test(page.type);
+      res.writeHead(200, { "Content-Type": fixed ? page.type : `${page.type}; charset=utf-8`, "Cache-Control": fixed ? "max-age=604800" : "no-cache" });
       res.end(readFileSync(join(__dirname, page.file)));
       return;
     }

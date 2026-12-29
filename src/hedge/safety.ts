@@ -5,10 +5,10 @@ import { listHedgeWallets, listPendingHedges } from "../portfolio/db.js";
 import { health } from "../ops/health.js";
 import type { SettingsStore } from "../settings.js";
 import { forgetAlert, notifyUser } from "../alerts.js";
-import { telegramTestsPassed } from "../telegram/bot.js";
+import { testsSeen } from "../notify/devices.js";
 import { currentUserId, OWNER_ID, runAsUser } from "../users/context.js";
 import { forEachUser } from "../users/users.js";
-import { escapeMd } from "../telegram/format.js";
+import { escapeMd } from "../format.js";
 import { resolveTicker, type XStockEntry } from "../xstocks/resolver.js";
 import { listMappedXStockTickers } from "../xstocks/underlying.js";
 import type { KaminoAccount } from "./kamino.js";
@@ -48,7 +48,7 @@ export function describeLiquidationRisk(risk: LiquidationRisk, tickers: string[]
     `*${risk.level === "urgent" ? "🚨 URGENT: short" : "⚠️ Short"} near liquidation: ${tickers.join(", ")}*`,
     risk.bufferPct > 0 ? `A further ${risk.bufferPct.toFixed(1)}% rise liquidates it (${ltv}).` : `It is past the liquidation line (${ltv}).`,
     ...(risk.oracleLagging ? ["The live price is above the one Kamino is using, so Kamino may catch up suddenly."] : []),
-    `/unwind ${tickers[0] ?? "<TICKER>"} all closes it. Adding USDC collateral on Kamino also lowers the risk.`,
+    "Close the hedge in Afterbell to end the risk. Adding USDC collateral on Kamino also lowers it.",
   ].join("\n");
 }
 
@@ -76,11 +76,11 @@ export function createSafetyChecker(settingsStore: SettingsStore, notify: (text:
   const announcedPauses = new Set<string>();
   let announcedLow = false;
   let failures = 0;
-  let tests = telegramTestsPassed(currentUserId());
+  let tests = testsSeen(currentUserId());
 
-  /** Someone who had blocked the bot missed what was sent meanwhile. Once a test message arrives, what is still true is sent again. */
+  /** Someone whose notifications were off missed what was sent meanwhile. Once they see a test, what is still true is sent again. */
   function retellAfterTest(): void {
-    const passed = telegramTestsPassed(currentUserId());
+    const passed = testsSeen(currentUserId());
     if (passed === tests) return;
     tests = passed;
     for (const alerter of alerters.values()) alerter.forgetSent();

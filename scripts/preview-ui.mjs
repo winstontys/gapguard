@@ -80,7 +80,7 @@ function makeState(scene) {
   const hedge = { ts: Date.now() - 9 * HOUR, xstockTicker: "TSLAX", side: "open", usdAmount: 100, priceUsd: 341.9, status: "dry-run", txSignature: null, notes: null, triggeredBy: "auto" };
   const live = scene === "real";
   return {
-    mode: live ? "mainnet-live" : "mainnet-dry-run", live, telegram: false,
+    mode: live ? "mainnet-live" : "mainnet-dry-run", live, notifications: { key: "BAAA", work: false },
     market: { isOpen: day, countdown: day ? "3h 10m" : "1d 0h 30m", nextTransition: new Date(day ? nextClose : openTs).toISOString() },
     holdings, totalExposure: holdings.reduce((n, h) => n + h.exposure, 0),
     brokerage: { enabled: true, moomooConnected: scene !== "empty", error: null, accounts: scene === "empty" ? [] : [

@@ -1,7 +1,7 @@
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
 import { describe, expect, it } from "vitest";
-import { telegramEnv, type Json } from "./app.js";
+import { pushEnv, type Json } from "./app.js";
 import { app, EVENING, MORNING, SATURDAY, weekend, world } from "./weekend.js";
 
 const live = () => ({ RUN_MODE: "mainnet-live", WALLET_PRIVATE_KEY: bs58.encode(Keypair.generate().secretKey) });
@@ -51,73 +51,50 @@ describe("signing in on a one-person copy", () => {
     expect((await app.raw("/api/state", { headers: { Cookie: cookie, Origin: "https://evil.example" } })).status).toBe(403);
   });
 
-  it("leaves Telegram able to stop and tighten in live mode, but not to open hedges or loosen", async () => {
-    await weekend((w) => ({ ...live(), ...telegramEnv(w), REQUIRE_SIGN_IN: "true" }));
+  it("opens no real hedge until the user has seen a test notification, but always lets one be closed", async () => {
+    await weekend((w) => ({ ...live(), ...pushEnv(w), REQUIRE_SIGN_IN: "true" }));
     await app.start(SATURDAY);
     // The sign-in page says hedges are practice unless this is true.
     expect(await (await app.raw("/api/auth/options")).json()).toMatchObject({ live: true });
-    const cookie = await signIn();
-    const expected: [string, RegExp][] = [
-      ["/hedge QQQ 50", /only be opened on the dashboard/],
-      ["/approve 1", /only be opened on the dashboard/],
-      ["/pause", /Paused/],
-      ["/resume", /Not changed/],
-      ["/limits maxPerHedge 50", /set to \$50/],
-      ["/limits maxPerHedge 60", /Not changed/],
-      ["/protect auto", /Not changed/],
-      ["/decline 1", /no such hedge/],
-      ["/unwind", /Usage: \/unwind/],
-    ];
-    for (const [command, reply] of expected) {
-      const before = world.messages.length;
-      world.say(command);
-      await app.until(command, () => world.messages.slice(before).some((m) => reply.test(m.text)));
-    }
-    const state = await (await app.raw("/api/state", { headers: { Cookie: cookie } })).json() as Json;
-    expect(state).toMatchObject({ live: true, limits: { paused: true, maxUsdPerHedge: 50 } });
-    expect(world.messages.some((m) => /Executing/.test(m.text))).toBe(false);
-  });
-
-  it("opens no real hedge until Telegram has received a test message, but always lets one be closed", async () => {
-    await weekend((w) => ({ ...live(), ...telegramEnv(w), REQUIRE_SIGN_IN: "true" }));
-    await app.start(SATURDAY);
     const cookie = await signIn();
     const ask = async (path: string, body: unknown = {}) => {
       const res = await post(path, body, cookie);
       return { status: res.status, error: ((await res.json()) as Json).error as string | undefined };
     };
     const open = () => ask("/api/hedge", { ticker: "QQQ", amount: 50 });
-    const works = async () => ((await (await app.raw("/api/state", { headers: { Cookie: cookie } })).json()) as Json).account.telegramWorks;
+    const works = async () => ((await (await app.raw("/api/state", { headers: { Cookie: cookie } })).json()) as Json).notifications.work;
+    const subscription = app.subscription(), { endpoint } = subscription;
 
-    expect((await open()).error).toMatch(/connect Telegram/);
-    expect((await ask("/api/unwind", { ticker: "QQQ", amount: "all" })).error).not.toMatch(/Telegram/);
+    expect((await open()).error).toMatch(/turn on notifications/);
+    expect((await ask("/api/unwind", { ticker: "QQQ", amount: "all" })).error).not.toMatch(/notifications/);
     expect((await ask("/api/pause", { paused: true })).status).toBe(200);
     expect((await ask("/api/pause", { paused: false })).status).toBe(200);
 
-    world.blocked = true;
-    expect(await ask("/api/account/telegram/test")).toMatchObject({ status: 400 });
-    expect(await works()).toBe(false);
-    world.blocked = false;
-    expect((await ask("/api/account/telegram/test")).status).toBe(200);
+    expect((await ask("/api/notifications/on", { subscription })).status).toBe(200);
+    expect((await ask("/api/notifications/seen", { endpoint })).status).toBe(400); // no test was sent
+    world.down.push = true;
+    expect((await ask("/api/notifications/test", { endpoint })).status).toBe(400);
+    world.down.push = false;
+    expect((await ask("/api/notifications/test", { endpoint })).status).toBe(200);
     expect(world.messages.at(-1)!.text).toMatch(/This is a test/);
+    expect(await works()).toBe(false); // sent isn't seen
+    expect((await open()).error).toMatch(/turn on notifications/);
+    expect((await ask("/api/notifications/seen", { endpoint })).status).toBe(200);
     expect(await works()).toBe(true);
-    // Past Telegram, it stops because no wallet is connected.
+    // Past that, it stops because no wallet is connected.
     expect((await open()).error).toMatch(/connect your wallet/);
 
-    // Another bot has to show that it reaches the user too. A new token for the same bot doesn't.
-    for (const [token, still] of [["999999:another-bot", false], ["123456:renewed-token", true]] as const) {
-      await app.kill();
-      world.telegramToken = token;
-      app.change({ TELEGRAM_BOT_TOKEN: token });
-      await app.start(SATURDAY);
-      expect(await works(), token).toBe(still);
-    }
+    // Reloading the page or restarting the app changes nothing.
+    await app.kill();
+    await app.start(SATURDAY);
+    await ask("/api/notifications/on", { subscription });
+    expect(await works()).toBe(true);
 
-    // Blocked later: the next message that fails shows it.
-    world.blocked = true;
-    await ask("/api/account/telegram/test");
+    // Turned off in the browser later: the next message that fails shows it.
+    world.unsubscribed = true;
+    await ask("/api/notifications/test", { endpoint });
     expect(await works()).toBe(false);
-    expect((await open()).error).toMatch(/connect Telegram/);
+    expect((await open()).error).toMatch(/turn on notifications/);
   });
 
   it("never acts on its own with real money, even if it was allowed to in practice", async () => {

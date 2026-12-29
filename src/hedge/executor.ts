@@ -15,7 +15,7 @@ import { assertBuybackPrice, assertSalePrice, closingPrice, openingPrice } from 
 import { OutcomeUnknownError, runStep, withHedgeLock } from "./journal.js";
 import { executeKaminoOp, getShortContext, prepareKaminoOp, sendKaminoOp, type KaminoAccount, type KaminoOp } from "./kamino.js";
 import { affordableRepay, buybackRaw, collateralTopUpUsd, projectedLtv, toRaw, toRawCeil } from "./shortMath.js";
-import { telegramWorks } from "../telegram/bot.js";
+import { notificationsWork } from "../notify/devices.js";
 import { currentUserId } from "../users/context.js";
 import { getRawTokenBalance } from "../wallet/balances.js";
 import { getConnection } from "../wallet/connection.js";
@@ -264,7 +264,7 @@ async function openShort(
     if (err instanceof OutcomeUnknownError) throw err;
     throw new Error(
       `borrowed ${qty.toFixed(6)} ${xstock.ticker} (tx ${borrowSig}) but selling it failed, so the position is flat, not short. ` +
-        `/unwind ${xstock.ticker} all repays the loan. Cause: ${errMessage(err)}`
+        `Close the hedge to repay the loan. Cause: ${errMessage(err)}`
     );
   }
 }
@@ -416,7 +416,7 @@ export async function closeShort(
       if (err instanceof OutcomeUnknownError || signatures.length === 0) throw err;
       throw new Error(
         `bought back ${repayQty.toFixed(6)} ${xstock.ticker} but repaying Kamino failed, so the loan is still open and the wallet holds ` +
-          `the xStock to repay it. /unwind ${xstock.ticker} ${closeAll ? "all" : amount} finishes it. Cause: ${errMessage(err)}`
+          `the xStock to repay it. Close the hedge again to finish it. Cause: ${errMessage(err)}`
       );
     }
     detail = `repaid ${repayQty.toFixed(6)} ${xstock.ticker}${rest ? `. ${rest}` : ""}`;
@@ -436,7 +436,7 @@ export async function closeShort(
       } catch (err) {
         // The short is closed at this point, so the unwind succeeded: only the collateral is left behind.
         if (err instanceof OutcomeUnknownError || onlyCollateralLeft) throw err;
-        detail += `, but the USDC collateral is still on Kamino - /unwind ${xstock.ticker} all withdraws it. Cause: ${errMessage(err)}`;
+        detail += `, but the USDC collateral is still on Kamino. Close the hedge again to take it back. Cause: ${errMessage(err)}`;
       }
     } else if (!onlyCollateralLeft && account.collateralUsd <= 0.01) {
       detail += " and withdrew all USDC collateral";
@@ -501,8 +501,8 @@ function simulatedShortUsd(xstockTicker: string, livePrice: number): number {
  * local copy of Solana. Closing never asks this.
  */
 async function assertWarningsArrive(): Promise<void> {
-  if (config.TEST_WALLET || telegramWorks(currentUserId()) || (await isLocalCopy().catch(() => false))) return;
-  throw new RiskLimitError("connect Telegram and send it a test message first (under Account), so a warning about this hedge can reach you");
+  if (config.TEST_WALLET || notificationsWork(currentUserId()) || (await isLocalCopy().catch(() => false))) return;
+  throw new RiskLimitError("turn on notifications first and check that a test arrives (under Alerts), so a warning about this hedge can reach you");
 }
 
 /** What has to be true of a user before real money moves for them. Closing never asks any of it. */
@@ -516,7 +516,7 @@ async function assertReadyForRealMoney(): Promise<void> {
 }
 
 /** Closes a person asks for. Anything not listed counts as automatic, which Stop always blocks. */
-const ASKED_BY_A_PERSON = new Set(["manual:web", "manual:telegram", "approved"]);
+const ASKED_BY_A_PERSON = new Set(["manual:web", "approved"]);
 
 /** Nothing has been sent yet when this fails. A close goes ahead on the live price alone, because it must never have to wait for Yahoo. */
 async function readPrice(ticker: string, side: "open" | "unwind"): Promise<PriceReading & { gapPct: number | null }> {

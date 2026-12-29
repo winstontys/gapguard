@@ -17,8 +17,6 @@ const { port, loan } = await vi.hoisted(async () => {
     ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
     SOLANA_RPC_URL: "http://127.0.0.1:1",
     SOLANA_WS_URL: "ws://127.0.0.1:1",
-    TELEGRAM_BOT_TOKEN: "",
-    TELEGRAM_OWNER_CHAT_ID: "",
     SNAPTRADE_CLIENT_ID: "",
     SNAPTRADE_CONSUMER_KEY: "",
     DATABASE_PATH: ":memory:",
