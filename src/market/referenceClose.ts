@@ -60,7 +60,29 @@ interface YahooChartResponse {
   };
 }
 
-async function fetchDailyChart(ticker: string, range: string): Promise<YahooChartResult> {
+/** After a failure, how long the same question isn't asked again, so that trouble at Yahoo doesn't turn into a flood from here. */
+const FAILURE_COUNTS_MS = 30_000;
+const asking = new Map<string, Promise<YahooChartResult>>();
+const failures = new Map<string, { at: number; err: unknown }>();
+
+function fetchDailyChart(ticker: string, range: string): Promise<YahooChartResult> {
+  const key = `${ticker}:${range}`;
+  const running = asking.get(key);
+  if (running) return running;
+  const failure = failures.get(key);
+  if (failure && Date.now() - failure.at < FAILURE_COUNTS_MS) return Promise.reject(failure.err);
+  failures.delete(key);
+  const chart = askYahoo(ticker, range)
+    .catch((err: unknown) => {
+      failures.set(key, { at: Date.now(), err });
+      throw err;
+    })
+    .finally(() => asking.delete(key));
+  asking.set(key, chart);
+  return chart;
+}
+
+async function askYahoo(ticker: string, range: string): Promise<YahooChartResult> {
   try {
     const chart = await requestDailyChart(ticker, range);
     health.ok("closes");

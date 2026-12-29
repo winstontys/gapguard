@@ -73,6 +73,19 @@ export async function runStep(
 }
 
 const busy = new Set<number>();
+const ended = new Map<number, number>();
+let stopping = false;
+
+/** How many hedges and recoveries have ended for this user, so that whatever was read before one is read again. */
+export const hedgesEnded = (): number => ended.get(currentUserId()) ?? 0;
+
+/** Takes no new hedges, and waits for the running ones: stopping between the borrow and the sale leaves a loan with no hedge. False if some still run. */
+export async function finishHedges(withinMs: number): Promise<boolean> {
+  stopping = true;
+  const until = Date.now() + withinMs;
+  while (busy.size > 0 && Date.now() < until) await new Promise((done) => setTimeout(done, 100));
+  return busy.size === 0;
+}
 
 export function isHedgeRunning(): boolean {
   return busy.has(currentUserId());
@@ -81,11 +94,13 @@ export function isHedgeRunning(): boolean {
 /** One live hedge or recovery at a time for each user: they share a wallet, so two at once could spend each other's tokens. */
 export async function withHedgeLock<T>(fn: () => Promise<T>): Promise<T> {
   const userId = currentUserId();
+  if (stopping) throw new RiskLimitError("Afterbell is restarting - try again in a minute");
   if (busy.has(userId)) throw new RiskLimitError("another hedge is still running - try again when it finishes");
   busy.add(userId);
   try {
     return await fn();
   } finally {
     busy.delete(userId);
+    ended.set(userId, (ended.get(userId) ?? 0) + 1);
   }
 }

@@ -138,6 +138,8 @@ describe("when prices are missing", () => {
     expect(s.holdings.find((h: { ticker: string }) => h.ticker === "QQQ").protection.risk).toBeNull();
     expect(await shorts()).toEqual([]);
     world.down.closes = false;
+    // Yahoo is left alone for half a minute after a failure.
+    await app.setClock(AT_THE_CLOSE + 45_000);
     await app.until("the hedge", async () => (await shorts())[0]);
   });
 });

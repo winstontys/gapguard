@@ -98,8 +98,16 @@ export function notificationsView(userId: number): { key: string; work: boolean 
   return { key: vapidKeys().publicKey, work: notificationsWork(userId) };
 }
 
+/** Push services that stopped answering. After a few in a row they are left alone for a moment, or waiting for them would hold up everybody's checks. */
+const silent = new Map<string, { inARow: number; at: number }>();
+const SILENT_AFTER = 3;
+const LEAVE_ALONE_MS = 30_000;
+
 /** "failed" is worth trying again. "gone" isn't: the browser turned notifications off. */
 async function send(device: PushTarget, text: string): Promise<"sent" | "failed" | "gone"> {
+  const service = new URL(device.endpoint).hostname;
+  const quiet = silent.get(service);
+  if (quiet && quiet.inARow >= SILENT_AFTER && Date.now() - quiet.at < LEAVE_ALONE_MS) return "failed";
   try {
     const res = await fetchWithTimeout(device.endpoint, {
       method: "POST",
@@ -112,7 +120,11 @@ async function send(device: PushTarget, text: string): Promise<"sent" | "failed"
         Urgency: "high",
       },
       body: new Uint8Array(encryptFor(device, text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text)),
+    }).catch((err: unknown) => {
+      silent.set(service, { inARow: (silent.get(service)?.inARow ?? 0) + 1, at: Date.now() });
+      throw err;
     });
+    silent.delete(service);
     await res.body?.cancel();
     if (res.status === 404 || res.status === 410) {
       getDb().prepare(`DELETE FROM push_devices WHERE endpoint = ?`).run(device.endpoint);
@@ -123,7 +135,7 @@ async function send(device: PushTarget, text: string): Promise<"sent" | "failed"
     return "sent";
   } catch (err) {
     health.failed("notifications", err);
-    logger.error({ err, service: new URL(device.endpoint).hostname }, "failed to send a notification");
+    logger.error({ err, service }, "failed to send a notification");
     return "failed";
   }
 }

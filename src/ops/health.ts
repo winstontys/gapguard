@@ -39,6 +39,7 @@ interface PartState {
 
 export class Health {
   private readonly parts = new Map<Part, PartState>();
+  private loopsSince: Moment | null = null;
 
   /**
    * On somebody's own computer both clocks stand still while it sleeps: nothing runs then, and nothing is broken.
@@ -56,6 +57,16 @@ export class Health {
   private lasted(since: Moment, ms: number): boolean {
     const { at, awake } = this.moment();
     return at - since.at >= ms && awake - since.awake >= CHANCE_MS;
+  }
+
+  /** Called at startup, so that a loop which hangs on its first round is noticed too. */
+  expectLoops(): void {
+    this.loopsSince = this.moment();
+    for (const part of LOOPS) this.state(part);
+  }
+
+  private silentSince(part: Part): Moment | null {
+    return this.parts.get(part)?.okAt ?? this.loopsSince;
   }
 
   ok(part: Part): void {
@@ -78,7 +89,8 @@ export class Health {
     const state = this.parts.get(part);
     if (!state) return null;
     if (state.failingSince !== null && this.lasted(state.failingSince, ALERT_AFTER_MS)) return state.error;
-    if (LOOPS.includes(part) && state.okAt !== null && this.lasted(state.okAt, LOOP_STALL_MS)) return "It has stopped running. Restart Afterbell.";
+    const silent = LOOPS.includes(part) ? this.silentSince(part) : null;
+    if (silent !== null && this.lasted(silent, LOOP_STALL_MS)) return "It has stopped running. Restart Afterbell.";
     return null;
   }
 
@@ -92,8 +104,8 @@ export class Health {
   /** Whether one of the loops has stopped, which only a restart fixes. */
   stalled(): boolean {
     return LOOPS.some((part) => {
-      const okAt = this.parts.get(part)?.okAt;
-      return okAt !== undefined && okAt !== null && this.lasted(okAt, LOOP_STALL_MS);
+      const silent = this.silentSince(part);
+      return silent !== null && this.lasted(silent, LOOP_STALL_MS);
     });
   }
 

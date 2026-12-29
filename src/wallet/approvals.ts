@@ -98,6 +98,11 @@ function find(id: unknown): Pending {
   return p;
 }
 
+/** Nothing has been sent for these yet, so Afterbell can stop without leaving anything half done. */
+export function dropApprovals(): void {
+  for (const p of [...pending.values()]) p.settle(new ApprovalError("Afterbell is restarting, so nothing was sent. Try again in a minute"));
+}
+
 export function declineApproval(id: unknown): void {
   find(id).settle(new ApprovalError("you didn't approve it in your wallet, so nothing was sent"));
 }

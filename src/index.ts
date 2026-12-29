@@ -7,7 +7,9 @@ import { SettingsStore } from "./settings.js";
 import { getDb } from "./portfolio/db.js";
 import { startGapMonitor } from "./market/monitor.js";
 import { startHedgeSafety } from "./hedge/safety.js";
+import { finishHedges } from "./hedge/journal.js";
 import { assertLocalCopy } from "./wallet/localCopy.js";
+import { dropApprovals } from "./wallet/approvals.js";
 import { startWebServer } from "./web/server.js";
 import { protectionPerUser, startProtection } from "./protection/engine.js";
 import { OWNER_ID, runAsUser } from "./users/context.js";
@@ -18,6 +20,9 @@ import { pauseNotices } from "./ops/awake.js";
 import { health, startHealthAlerts } from "./ops/health.js";
 import { watchedSince } from "./ops/watched.js";
 import { getMarketState, formatCountdown } from "./market/clock.js";
+
+/** Hosts usually wait 30 seconds before they end an app by force. */
+const HEDGES_FINISH_WITHIN_MS = 25_000;
 
 async function main() {
   logger.info({ mode: config.RUN_MODE }, "starting gapguard");
@@ -60,6 +65,7 @@ async function main() {
       process.exit(1);
     }, 60_000).unref();
   }
+  health.expectLoops();
   const protection = protectionPerUser(settingsStore);
   // Recovery signs transactions, so it waits until this process holds the dashboard port. A second copy
   // started by accident fails on the port instead of acting on the first copy's running hedge. The same
@@ -71,10 +77,14 @@ async function main() {
     stopProtection = startProtection(protection);
   });
 
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
 
-  function shutdown() {
+  let stopping = false;
+  async function shutdown() {
+    // Asked twice, it goes at once.
+    if (stopping) process.exit(1);
+    stopping = true;
     logger.info("shutting down");
     stopMonitor();
     stopHealthAlerts();
@@ -82,6 +92,8 @@ async function main() {
     stopBackups();
     stopProtection();
     stopSafety();
+    dropApprovals();
+    if (!(await finishHedges(HEDGES_FINISH_WITHIN_MS))) logger.error("stopping with a hedge still running, which is recovered at the next start");
     stopWeb();
     process.exit(0);
   }

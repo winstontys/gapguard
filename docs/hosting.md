@@ -13,7 +13,10 @@ and tested on a local copy with fake money (`npm run fork:hosted`), but not open
 - A disk that survives restarts, mounted at `/data`. Everything is in there: the database and its backups.
 - **One** running copy. The database is a single file, and a second copy on the same disk refuses to start.
 - An https address.
-- About 512 MB of memory.
+- 1 GB of memory and one processor. With 200 test users it reached about 500 MB.
+- At least 2 GB of disk, with a warning when it fills up. Two weeks of prices and their backups take about 600 MB, and an upgrade needs
+  room for one more copy of the database.
+- At least 30 seconds between asking the app to stop and ending it by force, so that a running hedge can finish.
 
 ## Settings
 

@@ -47,7 +47,7 @@ import { SnapTradeError } from "../brokerage/snaptrade.js";
 import { readLiquidationRisk, trackedXStocks } from "../hedge/safety.js";
 import type { LiquidationRisk } from "../hedge/liquidation.js";
 import { currentUserId, OWNER_ID, runAsUser } from "../users/context.js";
-import { OutcomeUnknownError } from "../hedge/journal.js";
+import { hedgesEnded, OutcomeUnknownError } from "../hedge/journal.js";
 import { TxRejectedError } from "../wallet/send.js";
 import { redact } from "../redact.js";
 import { BusyError } from "../users/password.js";
@@ -221,6 +221,24 @@ async function shortsView(): Promise<{
   }
 }
 
+type LiveViews = [Awaited<ReturnType<typeof shortsView>>, Awaited<ReturnType<typeof walletView>>];
+const LIVE_VIEW_MS = 25_000;
+const liveViews = new Map<number, { at: number; hedges: number; views: Promise<LiveViews> }>();
+
+/** The loan and the wallet's balance. In live mode both come from Solana, so an open page reads them again only now and then, or after a hedge or a press. */
+function moneyViews(): Promise<LiveViews> {
+  const read = (): Promise<LiveViews> => Promise.all([shortsView(), walletView()]);
+  if (!isLiveMode) return read();
+  const userId = currentUserId();
+  const known = liveViews.get(userId);
+  if (known && Date.now() - known.at < LIVE_VIEW_MS && known.hedges === hedgesEnded()) return known.views;
+  const entry = { at: Date.now(), hedges: hedgesEnded(), views: read() };
+  liveViews.set(userId, entry);
+  const forget = () => liveViews.get(userId) === entry && liveViews.delete(userId);
+  entry.views.then(([shorts, wallet]) => (shorts.error || (!wallet && hedgeAddresses().length > 0)) && forget(), forget);
+  return entry.views;
+}
+
 async function buildState(settingsStore: SettingsStore, protection: Protection): Promise<unknown> {
   const market = getMarketState();
   const settings = settingsStore.get();
@@ -249,7 +267,7 @@ async function buildState(settingsStore: SettingsStore, protection: Protection):
     })
   );
 
-  const [shorts, wallet] = await Promise.all([shortsView(), walletView()]);
+  const [shorts, wallet] = await moneyViews();
 
   return {
     mode: config.RUN_MODE,
@@ -578,7 +596,7 @@ export function startWebServer(settingsStore: SettingsStore, protection: () => P
 
     await runAsUser(userId, async () => {
       if (route === `GET ${MOOMOO_CALLBACK_PATH}`) return finishMoomoo(url, res);
-      const result = await handleApi(req, res, url, settingsStore, protection, session);
+      const result = await handleApi(req, res, url, settingsStore, protection, session).finally(() => req.method === "POST" && liveViews.delete(userId));
       if (result === undefined) return json(res, 404, { error: "no such route" });
       json(res, 200, result);
     });

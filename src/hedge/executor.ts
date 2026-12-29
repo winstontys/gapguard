@@ -634,7 +634,9 @@ export async function recordHedge(
   if (!isLiveMode) {
     assertAllowed(gap.livePrice);
     // Never more than is open: buying back extra would hide the next hedge.
-    const usdAmount = side === "unwind" ? Math.min(amount === "all" ? Infinity : amount, simulatedShortUsd(upperTicker, gap.livePrice)) : Number(amount);
+    const openUsd = side === "unwind" ? simulatedShortUsd(upperTicker, gap.livePrice) : 0;
+    const usdAmount = side === "unwind" ? Math.min(amount === "all" ? Infinity : amount, openUsd) : Number(amount);
+    if (side === "unwind" && usdAmount < 1 && usdAmount < openUsd) throw new RiskLimitError("close at least $1, or all of it");
     insertHedge({ ...entry, ts: Date.now(), usdAmount, priceUsd: gap.livePrice, txSignature: null, status: "dry-run", notes: null });
     logger.info({ side, ticker: upperTicker, usdAmount }, "dry-run hedge recorded, nothing signed");
     return { side, ticker: upperTicker, live: false, usdAmount, priceUsd: gap.livePrice, gapPct: gap.gapPct, signatures: [] };

@@ -7,7 +7,7 @@ import type { SettingsStore } from "../settings.js";
 import { forgetAlert, notifyUser } from "../alerts.js";
 import { testsSeen } from "../notify/devices.js";
 import { currentUserId, OWNER_ID, runAsUser } from "../users/context.js";
-import { forEachUser } from "../users/users.js";
+import { forEachUser, tooManyFailed } from "../users/users.js";
 import { escapeMd } from "../format.js";
 import { resolveTicker, type XStockEntry } from "../xstocks/resolver.js";
 import { listMappedXStockTickers } from "../xstocks/underlying.js";
@@ -194,8 +194,8 @@ export function startHedgeSafety(settingsStore: SettingsStore): () => void {
     // Someone whose account was switched off still owes what they borrowed.
     forEachUser("loan check", check, { disabledToo: true })
       .then(() => {
-        if (read > 0) health.ok("loans");
-        else if (unread > 0) health.failed("loans", new Error("No open loan could be read from Solana."));
+        if (tooManyFailed(unread, read + unread)) health.failed("loans", new Error(`${unread} of ${read + unread} open loans couldn't be read from Solana.`));
+        else if (read > 0) health.ok("loans");
       })
       .catch((err) => health.failed("loans", err));
   };
