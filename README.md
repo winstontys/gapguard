@@ -24,8 +24,11 @@ Afterbell turns that into a tool:
 Everything happens in your browser: the app, the approvals and the notifications. You can try the whole thing with no
 accounts and no money.
 
-> Practice software, not financial advice. Afterbell is independent, and not affiliated with or endorsed by the companies,
-> funds, brokers, wallets or token issuers named here.
+> **Disclaimer.** Practice software, not financial advice. Stocks, crypto and borrowing are risky, and you can lose money.
+> Prices can be wrong, and warnings or hedges can fail, so don't make this your only protection. It comes as it is, with no
+> warranty (see [LICENSE](LICENSE)). Whether these tokens are allowed where you live, and any tax, is for you to check.
+> Afterbell is independent, and not affiliated with or endorsed by the companies, funds, brokers, wallets or token issuers
+> named here.
 
 ## Quickstart
 
