@@ -478,7 +478,8 @@ describe("accounts over the web", () => {
 
     // Neither does signing in with the old password while it is being changed.
     const slow = checkLogin(zoe.email, "a new test password");
-    await setPassword(id, "a newer test password");
+    // At once, so that it lands while the old password is still being checked, however fast this computer is.
+    getDb().prepare("UPDATE users SET password_hash = 'changed' WHERE id = ?").run(id);
     expect(await slow).toBeNull();
   });
 
