@@ -866,7 +866,7 @@ let resizeTimer;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => state && render(), 120); });
 
 // What /wallet.js and /account.js build on. The first fills #walletSlot and #walletPanel.
-window.gapguard = { api, say, ask, esc, refresh };
+window.gapguard = { api, say, ask, esc, refresh, openRealHedge: () => Boolean(state?.live && state.shorts.positions.length) };
 
 document.body.classList.add("boot");
 setTimeout(() => document.body.classList.remove("boot"), 2200);

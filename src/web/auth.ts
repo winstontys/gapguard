@@ -5,7 +5,8 @@ import { appUrl, config, isLiveMode, signInRequired } from "../config.js";
 import { assertSafeToForget, betweenHedges } from "../hedge/wallets.js";
 import { forgetConnections } from "../brokerage/sync.js";
 import { logger } from "../logger.js";
-import { currentUserId, OWNER_ID } from "../users/context.js";
+import { notifyUser } from "../alerts.js";
+import { currentUserId, OWNER_ID, runAsUser } from "../users/context.js";
 import { seal, unseal } from "../users/crypto.js";
 import { checkTwoFactor, finishTwoFactor, hasTwoFactor, startTwoFactor, stopTwoFactor } from "../users/totp.js";
 import {
@@ -45,6 +46,8 @@ const perAddressAndEmail = new RateLimit(8, 15 * MINUTE);
 const perEmail = new RateLimit(50, 60 * MINUTE);
 const perDevice = new RateLimit(10, 15 * MINUTE);
 const perUser = new RateLimit(10, 15 * MINUTE);
+/** Wrong two-factor codes after the right password. Only someone who knows the password gets this far, so it can be strict. */
+const wrongCodes = new RateLimit(10, 24 * 60 * MINUTE);
 /** Checking a password is slow on purpose, so one visitor may not fill the queue for everybody. */
 const passwordsAtOnce = new AtOnce(3);
 
@@ -144,7 +147,18 @@ export async function handleSignedOut(route: string, body: Body, req: IncomingMe
     if (!user || !mayEnter(user.id)) throw new RequestError("That email and password don't match an account.", 401);
     if (hasTwoFactor(user.id)) {
       if (!text(body.code)) throw new RequestError("Enter the code from your authenticator app.", 401, { needsCode: true });
-      if (!checkTwoFactor(user.id, text(body.code))) throw new RequestError("That code is wrong or was already used. Try the next one.", 401, { needsCode: true });
+      // A browser that signed in before has its own, so whoever guesses can't lock the owner out of it.
+      const codes = `${user.id} ${device ?? ""}`;
+      if (wrongCodes.used(codes)) throw new RequestError("Too many wrong codes. Try again tomorrow, or from a browser where you signed in before.", 429);
+      if (!checkTwoFactor(user.id, text(body.code))) {
+        wrongCodes.allow(codes);
+        if (wrongCodes.used(codes)) {
+          logger.warn({ userId: user.id, address }, "too many wrong two-factor codes");
+          void runAsUser(user.id, () => notifyUser("*Someone may know your password*\nThey entered it, then 10 wrong two-factor codes, and were stopped. If it wasn't you, change your password.")).catch((err) => logger.error({ err }, "couldn't tell the user"));
+        }
+        throw new RequestError("That code is wrong or was already used. Try the next one.", 401, { needsCode: true });
+      }
+      wrongCodes.reset(codes);
     }
     perAddressAndEmail.reset(both);
     logger.info({ userId: user.id, address }, "signed in");
@@ -204,11 +218,12 @@ export async function handleAccount(route: string, body: Body, session: Session,
       return { changed: true };
 
     case "POST /api/account/two-factor/start":
-      requireConfirmed(session);
+      requireConfirmed(session, JUST_NOW_MS);
       if (hasTwoFactor(userId)) throw new AccountError("Two-factor sign-in is already on.");
       return startTwoFactor(userId, getUser(userId)?.email ?? "");
 
     case "POST /api/account/two-factor/finish": {
+      // Looser than the start, because people need time to set up their phone. It needs the key that the start gave.
       requireConfirmed(session);
       if (!perUser.allow(`totp:${userId}`)) throw tooMany();
       if (hasTwoFactor(userId)) throw new AccountError("Two-factor sign-in is already on.");
@@ -227,7 +242,7 @@ export async function handleAccount(route: string, body: Body, session: Session,
       return { stopped: true };
 
     case "POST /api/account/delete":
-      requireConfirmed(session);
+      requireConfirmed(session, JUST_NOW_MS);
       if (userId === OWNER_ID) throw new AccountError("The owner's account can't be deleted.");
       await betweenHedges(async () => {
         await assertSafeToForget();

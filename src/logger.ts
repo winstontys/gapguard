@@ -1,5 +1,6 @@
 import pino from "pino";
 import { config } from "./config.js";
+import { redact } from "./redact.js";
 
 /**
  * Redacts key-shaped values from every log sink (including whatever forwards
@@ -19,6 +20,8 @@ function redactSecrets(key: string, value: unknown): unknown {
 
 export const logger = pino({
   level: config.LOG_LEVEL,
+  // The finished line, so that a key quoted deep inside an error is caught too.
+  hooks: { streamWrite: redact },
   redact: {
     paths: ["*.privateKey", "*.secretKey", "*.WALLET_PRIVATE_KEY", "*.password", "*.consumerKey", "*.SNAPTRADE_CONSUMER_KEY", "*.ENCRYPTION_KEY", "*.ENCRYPTION_KEY_OLD", "*.userSecret"],
     censor: "[redacted]",

@@ -9,7 +9,7 @@ Needs Node 22.12 or newer.
 
 ```bash
 npm ci
-cp .env.example .env     # runs as it is: simulated hedges, no accounts, no keys
+cp .env.example .env && chmod 600 .env     # runs as it is: simulated hedges, no accounts, no keys
 npm run build
 NODE_ENV=production npm start
 ```

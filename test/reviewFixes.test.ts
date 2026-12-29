@@ -17,11 +17,11 @@ vi.hoisted(() => {
 const chain = vi.hoisted(() => ({ accounts: [] as { address: string; account: { debts: Map<string, number>; debtUsd: number; collateralUsd: number } }[], held: 0n }));
 vi.mock("../src/hedge/wallets.js", async (original) => ({ ...(await original<object>()), readHedgeAccounts: async () => chain.accounts }));
 vi.mock("../src/wallet/balances.js", () => ({ getRawTokenBalance: async () => chain.held, getSolBalance: async () => 1 }));
-vi.mock("../src/market/gap.js", async (original) => ({ ...(await original<object>()), getPriceReading: async () => ({ livePrice: 100 }) }));
+vi.mock("../src/market/gap.js", async (original) => ({ ...(await original<object>()), getPriceReading: async () => ({ livePrice: 100, token: { usd: 100, shares: 1 } }) }));
 
-import { checkLoans } from "../src/hedge/loanCheck.js";
+import { checkLoans, type LoanCheck } from "../src/hedge/loanCheck.js";
 import { listStuckLoans } from "../src/hedge/openShorts.js";
-import { assertPriceBelievable, closingPrice } from "../src/hedge/priceCheck.js";
+import { assertPriceBelievable, closingPrice, comparedWithOracle } from "../src/hedge/priceCheck.js";
 import type { GapReading } from "../src/market/gap.js";
 import { addHolding, getDb, getRollingHedgeUsd, insertHedge, insertHedgeStep, leftoverStock, listHedgeFillsBetween, listHedgedTickers, listLedger, settleHedgeStep } from "../src/portfolio/db.js";
 import { Protection, type ProtectionDeps } from "../src/protection/engine.js";
@@ -59,7 +59,7 @@ const make = (extra: Partial<ProtectionDeps> = {}) =>
     notify: async (text) => online && messages.push(text) > 0,
     walletMode: () => "approve",
     notReady: () => null,
-    checkLoans: async () => ({ ended: [], stuck: [] }),
+    checkLoans: async () => ({ ended: [], reduced: [], stuck: [] }),
     ...extra,
   });
 
@@ -98,10 +98,33 @@ describe("the record of real hedges", () => {
     expect((await checkLoans(now)).ended).toEqual([]);
     chain.accounts = [{ address: "a", account: { debts: new Map(), debtUsd: 0, collateralUsd: 10 } }];
     expect((await checkLoans(now - 55 * MINUTE)).ended).toEqual([]); // too fresh to be sure
-    expect((await checkLoans(now)).ended).toEqual(["TSLAX"]);
+    expect((await checkLoans(now)).ended).toEqual([]); // could be one wrong answer
+    expect((await checkLoans(now + MINUTE)).ended).toEqual([]);
+    expect((await checkLoans(now + 5 * MINUTE)).ended).toEqual(["TSLAX"]);
     expect(protectionShortShares(listHedgeFillsBetween("TSLAX", 0, Date.now() * 2)).total).toBe(0);
     expect(listLedger().at(-1)).toMatchObject({ side: "unwind", triggeredBy: "elsewhere" });
     expect((await checkLoans(now + 60 * MINUTE)).ended).toEqual([]);
+  });
+
+  it("keeps a hedge whose loan was only missing for a moment", async () => {
+    now = Date.now();
+    row({ ts: now - 60 * MINUTE });
+    const loan = (qty: number) => (chain.accounts = [{ address: "a", account: { debts: new Map(qty ? [[MINT, qty]] : []), debtUsd: qty * 100, collateralUsd: 400 } }]);
+    for (const [minutes, qty] of [[0, 0], [5, 1.002], [10, 0], [12, 0]] as const) {
+      loan(qty);
+      expect(await checkLoans(now + minutes * MINUTE)).toMatchObject({ ended: [], reduced: [] });
+    }
+    expect(open()).toBe(1);
+  });
+
+  it("notices when the lender sold part of it", async () => {
+    now = Date.now();
+    row({ ts: now - 60 * MINUTE });
+    chain.accounts = [{ address: "a", account: { debts: new Map([[MINT, 0.3]]), debtUsd: 30, collateralUsd: 100 } }];
+    expect((await checkLoans(now)).reduced).toEqual([]);
+    expect(await checkLoans(now + 5 * MINUTE)).toMatchObject({ ended: [], reduced: [{ xstockTicker: "TSLAX", left: 0.3 }] });
+    expect(protectionShortShares(listHedgeFillsBetween("TSLAX", 0, Date.now() * 2)).total).toBeCloseTo(0.3);
+    expect((await checkLoans(now + 15 * MINUTE)).reduced).toEqual([]);
   });
 
   it("knows a loan that was never sold from stock that is the user's own", async () => {
@@ -127,14 +150,30 @@ describe("the price a buyback is judged by", () => {
 
   it("needs a second yes when the live one is far above Kamino's", () => {
     const at = 1_000_000;
-    expect(() => assertPriceBelievable("a", 120, 100, true, at)).not.toThrow();
-    expect(() => assertPriceBelievable("a", 200, 100, true, at)).toThrow(/may be wrong/);
-    expect(() => assertPriceBelievable("b", 200, 100, true, at)).toThrow(/may be wrong/);
-    expect(() => assertPriceBelievable("a", 260, 100, true, at + 1)).toThrow(/may be wrong/);
-    expect(() => assertPriceBelievable("a", 261, 100, true, at + 2)).not.toThrow();
-    expect(() => assertPriceBelievable("a", 261, 100, true, at + 11 * MINUTE)).toThrow(/may be wrong/);
+    const close = (key: string, live: number, now: number, there = true) => () => assertPriceBelievable(key, "close", live, 100, there, now);
+    expect(close("a", 109, at)).not.toThrow();
+    expect(close("a", 200, at)).toThrow(/may be wrong/);
+    expect(close("b", 200, at)).toThrow(/may be wrong/);
+    expect(close("a", 200, at + 50)).toThrow(/may be wrong/); // a double press isn't a second look
+    expect(close("a", 260, at + 3000)).toThrow(/may be wrong/);
+    expect(close("a", 261, at + 6000)).not.toThrow();
+    expect(close("a", 261, at + 11 * MINUTE)).toThrow(/may be wrong/);
     // Nobody there to say yes.
-    for (let i = 0; i < 2; i++) expect(() => assertPriceBelievable("c", 200, 100, false, at)).toThrow(/may be wrong/);
+    expect(close("c", 124, at, false)).not.toThrow();
+    for (let i = 0; i < 2; i++) expect(close("c", 200, at + i * 5000, false)).toThrow(/may be wrong/);
+  });
+
+  it("needs one for opening when it is well below Kamino's, and the wallet's text says so", () => {
+    const at = 1_000_000;
+    const open = (live: number, now: number) => () => assertPriceBelievable("d", "open", live, 100, true, now);
+    expect(open(97, at)).not.toThrow();
+    expect(open(130, at)).not.toThrow(); // sells high, which costs nothing
+    expect(open(91, at)).toThrow(/10% below Kamino's/);
+    expect(open(85, at + 5000)).toThrow(/below Kamino's/); // worse than what was shown
+    expect(open(85, at + 10_000)).not.toThrow();
+    expect(comparedWithOracle("open", 88, 100)).toMatch(/12% less than Kamino's price/);
+    expect(comparedWithOracle("close", 130, 100)).toMatch(/30% more than Kamino's price/);
+    expect(comparedWithOracle("open", 99, 100)).toBe("");
   });
 });
 
@@ -225,7 +264,7 @@ describe("a wallet that asks each time", () => {
   });
 
   it("hears that a hedge is gone once, and about a loan that hedges nothing every hour", async () => {
-    let loans = { ended: ["TSLAX"], stuck: [{ xstockTicker: "QQQX", usd: 50 }] };
+    let loans: LoanCheck = { ended: ["TSLAX"], reduced: [], stuck: [{ xstockTicker: "QQQX", usd: 50 }] };
     const protection = make({ checkLoans: async () => loans });
     await protection.tick();
     loans = { ...loans, ended: [] };
@@ -233,5 +272,13 @@ describe("a wallet that asks each time", () => {
     for (let i = 0; i < 12; i++) { now += 6 * MINUTE; await protection.tick(); }
     expect(messages.filter((m) => m.includes("NOT hedged on QQQ"))).toHaveLength(2);
     expect(protection.holdingView("QQQ", "QQQX", 50)).toMatchObject({ status: "unhedged" });
+  });
+
+  it("hears about its loans while hedging is stopped too, and about one that shrank", async () => {
+    new SettingsStore().set("paused", true);
+    const protection = make({ checkLoans: async () => ({ ended: [], reduced: [{ xstockTicker: "TSLAX", left: 0.3 }], stuck: [{ xstockTicker: "QQQX", usd: 50 }] }) });
+    await protection.tick();
+    expect(messages.join()).toMatch(/TSLA hedge got smaller[^]*about 30% of it is left/);
+    expect(messages.join()).toContain("NOT hedged on QQQ");
   });
 });

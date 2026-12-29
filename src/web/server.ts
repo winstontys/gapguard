@@ -19,7 +19,7 @@ import { hasHedgedFrom,
   getDb,
   HoldingError,
   getRollingHedgeUsd,
-  listHedgeFillsBetween,
+  FOREVER, listHedgeFillsBetween,
   listLedger,
   listHedgedTickers,
   listHoldings,
@@ -196,7 +196,7 @@ async function shortsView(): Promise<{
       const xstock = resolveTicker(ticker);
       // An open hedge is always listed, even while its price can't be read.
       const price = xstock ? (await getTrackedPrice(xstock.mint).catch(() => undefined))?.usdPrice : undefined;
-      const { netShares } = hedgePnlAt(listHedgeFillsBetween(ticker, 0, Date.now() + 1), 0);
+      const { netShares } = hedgePnlAt(listHedgeFillsBetween(ticker, 0, FOREVER), 0);
       if (netShares >= -1e-9) continue;
       if (!price) {
         positions.push({ ticker, qty: -netShares, usd: null });
@@ -390,6 +390,7 @@ const CONTENT_SECURITY_POLICY = [
 function setSecurityHeaders(res: ServerResponse): void {
   res.setHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY);
   res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "same-origin");
   if (appUrl.startsWith("https:")) res.setHeader("Strict-Transport-Security", "max-age=31536000");
@@ -417,6 +418,12 @@ async function handleApi(
   if (route === "GET /api/alerts") return listAlerts();
   if (req.method !== "POST") return undefined;
   const body = await readJsonBody(req);
+  // The body can be held back for a while, and the session may have been ended since.
+  if (session) {
+    const still = sessionOf(req);
+    if (still?.userId !== session.userId) throw new RequestError("Sign in first.", 401);
+    session = still;
+  }
 
   if (url.pathname === "/api/hedge" || url.pathname === "/api/unwind") {
     const side = url.pathname === "/api/hedge" ? "open" : "unwind";
@@ -647,6 +654,9 @@ export function startWebServer(settingsStore: SettingsStore, protection: () => P
       json(res, status, { error: status === 500 && config.HOSTED ? "Something went wrong. Try again in a minute." : errMessage(err) });
     });
   });
+
+  // Bodies are tiny, so one that takes longer is somebody holding the line.
+  server.requestTimeout = 20_000;
 
   server.on("error", (err) => {
     logger.fatal({ err, port: config.WEB_PORT }, "the dashboard can't start. Is another copy of Afterbell using this port?");

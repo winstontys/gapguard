@@ -13,6 +13,7 @@ const { addDevice, notifyDevices } = await import("../src/notify/devices.js");
 const { finishHedges, withHedgeLock } = await import("../src/hedge/journal.js");
 const { Health } = await import("../src/ops/health.js");
 const { tooManyFailed } = await import("../src/users/users.js");
+const { getDb } = await import("../src/portfolio/db.js");
 const { OWNER_ID, runAsUser } = await import("../src/users/context.js");
 
 const MINUTE = 60_000;
@@ -58,7 +59,7 @@ it("stops waiting for a push service that doesn't answer, and tries it again lat
   runAsUser(OWNER_ID, () => addDevice(OWNER_ID, { endpoint: "https://fcm.googleapis.com/fcm/send/a", keys: { p256dh, auth: Buffer.alloc(16, 1).toString("base64url") } }, null));
   let up = false;
   const fetch = vi.fn(async () => {
-    if (!up) throw new Error("timed out");
+    if (!up) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ETIMEDOUT" } });
     return new Response(null, { status: 201 });
   });
   vi.stubGlobal("fetch", fetch);
@@ -67,6 +68,21 @@ it("stops waiting for a push service that doesn't answer, and tries it again lat
   up = true;
   vi.setSystemTime(Date.now() + 31_000);
   expect(await notifyDevices(OWNER_ID, "hello")).toBe(true);
+});
+
+it("doesn't let one user silence notifications for the others", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2027-01-08T23:00:00Z") });
+  const keys = () => ({ p256dh: (generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-65).toString("base64url"), auth: Buffer.alloc(16, 1).toString("base64url") });
+  getDb().prepare("INSERT OR IGNORE INTO users (id, email, created_ts) VALUES (77, 'x@example.com', 0)").run();
+  expect(() => addDevice(77, { endpoint: "https://u:p@fcm.googleapis.com/fcm/send/x", keys: keys() }, null)).toThrow(/can't be used/);
+  addDevice(77, { endpoint: "https://fcm.googleapis.com/fcm/send/bad", keys: keys() }, null);
+  addDevice(OWNER_ID, { endpoint: "https://fcm.googleapis.com/fcm/send/good", keys: keys() }, null);
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.endsWith("bad")) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+    return new Response(null, { status: 201 });
+  });
+  for (let i = 0; i < 10; i++) expect(await notifyDevices(77, "x")).toBe(false);
+  expect(await notifyDevices(OWNER_ID, "urgent")).toBe(true);
 });
 
 it("notices a check that hangs on its very first round", () => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Json } from "./app.js";
 import { app, MINUTE, MORNING, weekend } from "./weekend.js";
 
-const hosted = () => ({ HOSTED: "true", SIGNUP: "invite", TRUSTED_PROXIES: "0", ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64") });
+const hosted = () => ({ HOSTED: "true", SIGNUP: "invite", TRUSTED_PROXIES: "1", ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64") });
 const PASSWORD = "a long test password";
 
 const post = (path: string, body: unknown, cookie = "") =>

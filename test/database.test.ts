@@ -130,6 +130,7 @@ describe("backups", () => {
   it("can be restored, keep the replaced database, and drop the oldest", async () => {
     const app = await start();
     app.addHolding("TSLA", "TSLAX", 1);
+    app.getDb().exec("INSERT INTO sessions (token_hash, user_id, created_ts, seen_ts, confirmed_ts) VALUES ('t', 1, 1, 1, 1); INSERT INTO one_time_codes (code_hash, kind, user_id) VALUES ('c', 'reset', 1)");
     const saved = await app.backUp(new Date("2026-12-01T00:00:00Z"));
     expect(statSync(saved).mode & 0o077).toBe(0);
     app.addHolding("QQQ", "QQQX", 1);
@@ -138,6 +139,8 @@ describe("backups", () => {
     const replaced = app.restore(saved)!;
     app.releaseInstanceLock();
     const after = await start();
+    // Sign-ins that were ended since the backup must not come back.
+    expect(after.getDb().prepare("SELECT (SELECT COUNT(*) FROM sessions) + (SELECT COUNT(*) FROM one_time_codes)").pluck().get()).toBe(0);
     expect(after.listHoldings().map((h) => h.ticker)).toEqual(["TSLA"]);
     const old = new Database(replaced, { readonly: true });
     expect(old.prepare("SELECT COUNT(*) FROM holdings").pluck().get()).toBe(2);

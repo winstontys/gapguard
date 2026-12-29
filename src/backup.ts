@@ -82,7 +82,21 @@ export function restore(from: string, now = Date.now()): string | null {
   for (const suffix of ["-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
   copyFileSync(from, path);
   chmodSync(path, 0o600);
+  dropOldSignIns(path);
   return replaced;
+}
+
+/** Sign-ins and links that were ended after the backup was made are still in it. Everybody signs in again. */
+function dropOldSignIns(path: string): void {
+  const db = new Database(path);
+  try {
+    const has = (table: string) => db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table) !== undefined;
+    if (has("push_devices")) db.exec(`DELETE FROM push_devices WHERE session_hash IS NOT NULL`);
+    if (has("sessions")) db.exec(`DELETE FROM sessions`);
+    if (has("one_time_codes")) db.exec(`DELETE FROM one_time_codes WHERE kind IN ('invite', 'reset')`);
+  } finally {
+    db.close();
+  }
 }
 
 const queuedRestore = () => `${config.DATABASE_PATH}.restore-next`;

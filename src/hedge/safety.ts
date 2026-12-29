@@ -20,6 +20,8 @@ import { readHedgeAccounts } from "./wallets.js";
 const URGENT_REPEAT_MS = 30 * 60 * 1000;
 // Being unable to see the loan is itself a risk, so the owner hears about it after this many misses.
 const BLIND_AFTER_FAILURES = 5;
+/** At one a minute, long enough for a computer that was offline. */
+const RECOVERY_TRIES = 120;
 
 /** Every xStock Afterbell can short, for reading the loan. */
 export function trackedXStocks(): XStockEntry[] {
@@ -76,6 +78,9 @@ export function createSafetyChecker(settingsStore: SettingsStore, notify: (text:
   const announcedPauses = new Set<string>();
   let announcedLow = false;
   let failures = 0;
+  let toldBlind = false;
+  /** Messages about recovered hedges that no browser took yet. */
+  const unsent = new Map<string, { text: string; tries: number }>();
   let tests = testsSeen(currentUserId());
 
   /** Someone whose notifications were off missed what was sent meanwhile. Once they see a test, what is still true is sent again. */
@@ -94,7 +99,10 @@ export function createSafetyChecker(settingsStore: SettingsStore, notify: (text:
         if (announcedWaiting.has(result.hedge.id)) continue;
         announcedWaiting.add(result.hedge.id);
       }
-      await notify(describeRecovery(result));
+      unsent.set(`recovery:${result.hedge.id}:${result.outcome}`, { text: describeRecovery(result), tries: 0 });
+    }
+    for (const [key, message] of unsent) {
+      if ((await notify(message.text, key)) || ++message.tries >= RECOVERY_TRIES) unsent.delete(key);
     }
   }
 
@@ -142,14 +150,18 @@ export function createSafetyChecker(settingsStore: SettingsStore, notify: (text:
       try {
         await checkLiquidation();
         failures = 0;
+        if (toldBlind) forgetAlert("blind");
+        toldBlind = false;
         return true;
       } catch (err) {
         failures++;
         logger.error({ err, failures }, "liquidation check failed");
-        if (failures === BLIND_AFTER_FAILURES) {
-          await notify(
-            `*Can't check liquidation risk*\nThe last ${failures} checks failed, so no liquidation alert can fire until this is fixed. ` +
-              `Check your loan on Kamino directly. Last error: ${escapeMd(err instanceof Error ? err.message : String(err)).slice(0, 300)}`
+        // Tried until it gets through: what stops the checks often stops the messages too.
+        if (failures >= BLIND_AFTER_FAILURES && !toldBlind) {
+          toldBlind = await notify(
+            `*Can't check liquidation risk*\nThe last checks failed, so no liquidation alert can fire until this is fixed. ` +
+              `Check your loan on Kamino directly. Last error: ${escapeMd(err instanceof Error ? err.message : String(err)).slice(0, 300)}`,
+            "blind"
           );
         }
         return false;

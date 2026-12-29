@@ -24,7 +24,7 @@ vi.hoisted(() => {
 vi.mock("../src/wallet/localCopy.js", () => ({ isLocalCopy: async () => true, assertLocalCopy: async () => {} }));
 
 import { currentHedgeWallet, hedgeWalletAt, hedgeWalletMode } from "../src/hedge/wallets.js";
-import { addHolding, getDb } from "../src/portfolio/db.js";
+import { addHolding, getDb, insertHedge, insertHedgeStep, settleHedgeStep } from "../src/portfolio/db.js";
 import { OWNER_ID, runAsUser } from "../src/users/context.js";
 import { answerApproval, assertPageOpen, declineApproval, pendingApproval, requestApproval } from "../src/wallet/approvals.js";
 import type { BuiltTx } from "../src/wallet/hedgeWallet.js";
@@ -87,6 +87,21 @@ describe("proving a wallet is yours", () => {
   it("keeps one person's message from proving another person's wallet", () => {
     const { message } = asOwner(() => startOwnershipProof(address));
     expect(() => runAsUser(OWNER_ID + 1, () => finishOwnershipProof(signText(user, message), "Phantom"))).toThrow(/too long/);
+  });
+});
+
+describe("a wallet that another account claimed first", () => {
+  it("goes to whoever holds its key, unless that account hedged with it", () => {
+    getDb().prepare("INSERT OR IGNORE INTO users (id, email, created_ts) VALUES (78, 'jo-other@example.com', 0)").run();
+    runAsUser(78, () => {
+      expect(startOwnershipProof(address).message).toContain("jo-other@example.com");
+      prove();
+    });
+    asOwner(() => expect(prove().address).toBe(address));
+    runAsUser(78, () => expect(verifiedWallet()).toBeNull());
+    asOwner(() => settleHedgeStep(insertHedgeStep(insertHedge({ ts: Date.now(), xstockTicker: "TSLAX", mint: "m", side: "open", usdAmount: 1, priceUsd: 1, gapPctAtHedge: null, txSignature: null, status: "confirmed", triggeredBy: "t", notes: null, walletAddress: address }), "borrow", { owner: address }), "confirmed"));
+    runAsUser(78, () => expect(() => prove()).toThrow(/another Afterbell account/));
+    getDb().exec("DELETE FROM hedge_steps; DELETE FROM hedge_ledger");
   });
 });
 

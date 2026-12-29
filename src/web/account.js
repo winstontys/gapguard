@@ -66,7 +66,13 @@
     async copyCodes() { await navigator.clipboard.writeText(codes); say("Copied. Paste them somewhere safe."); },
     close: () => dialog.close(),
     back: render,
-    async signOut() { await api("/api/auth/logout", {}); location.replace("/login"); },
+    async signOut() {
+      if (!page.openRealHedge()) return actions.signOutNow();
+      step(`<h2>You have an open hedge</h2>
+        <p>Signing out turns off notifications in this browser, so a warning that the lender may sell your security can't reach you here. Close the hedge first, or stay signed in.</p>
+        <div class="choices"><button type="button" class="main" data-do="back">Stay signed in</button><button type="button" class="stop" data-do="signOutNow">Sign out anyway</button></div>`);
+    },
+    async signOutNow() { await api("/api/auth/logout", {}); location.replace("/login"); },
     password() {
       step(`<h2>Change your password</h2><label>New password (at least 12 characters)<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required autofocus /></label>
         <div class="choices"><button class="main">Save password</button>${back}</div>`).onsubmit = submit(async (f) => {
@@ -191,7 +197,7 @@
       ? [onApple ? "To get notifications on an iPhone or iPad, open Afterbell in Safari, tap Share, then Add to Home Screen. Open it from there and come back here."
         : "This browser can't show notifications. Open Afterbell in Chrome, Edge, Firefox or Safari to turn them on there.", ""]
       : Notification.permission === "denied" ? ["Notifications are blocked for this page. Allow them in your browser's settings for this site, then reload.", ""]
-      : !device ? ["Get warned when this page isn't open. Your browser has to be running.", `<button class="main" data-notify="on">Turn on notifications</button>`]
+      : !device ? ["Get warned when this page isn't open. Your browser has to be running. They keep coming here until you sign out, so don't turn them on on a shared computer.", `<button class="main" data-notify="on">Turn on notifications</button>`]
       : device.tested ? ["Notifications are on in this browser.", `<button class="quiet" data-notify="test">Send a test</button> <button class="quiet" data-notify="off">Turn off</button>`]
       : ["Notifications are on, but you haven't confirmed that a test arrived.", `<button class="main" data-notify="test">Send a test</button> <button class="quiet" data-notify="off">Turn off</button>`];
     const html = `<p>${text}${elsewhere}</p>${buttons ? `<div class="actions">${buttons}</div>` : ""}`;

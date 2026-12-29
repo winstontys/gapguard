@@ -73,10 +73,18 @@ async function fetchLivePrices(mints: string[]): Promise<Map<string, LivePrice>>
       logger.warn({ mint }, "no price returned for mint (no liquidity, or not yet indexed)");
       continue;
     }
+    let token: TokenPrice;
+    try {
+      token = tokenPrice(entry);
+    } catch (err) {
+      // One odd token must not take the prices of all the others with it.
+      logger.error({ err, mint }, "left out a price");
+      continue;
+    }
     out.set(mint, {
       mint,
       usdPrice: entry.usdPrice,
-      token: tokenPrice(entry),
+      token,
       priceChange24h: entry.priceChange24h ?? null,
       updatedAt: new Date(),
     });
@@ -103,7 +111,7 @@ export function createTrackedPriceFeed(
 ): (mint: string) => Promise<LivePrice | undefined> {
   let cached: { at: number; prices: Promise<Map<string, LivePrice>> } | null = null;
   return async (mint) => {
-    if (!cached || now() - cached.at >= TRACKED_PRICES_TTL_MS) {
+    if (!cached || Math.abs(now() - cached.at) >= TRACKED_PRICES_TTL_MS) {
       const entry = { at: now(), prices: fetchPrices(trackedMints()) };
       cached = entry;
       // A failure is shared by the calls already waiting on it, but not remembered.

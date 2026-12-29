@@ -1,5 +1,5 @@
 import { hedgePnlAt } from "../market/reconcileMath.js";
-import { leftoverStock, listHalfFinishedHedges, listHedgedTickers, listHedgeFillsBetween } from "../portfolio/db.js";
+import { FOREVER, leftoverStock, listHalfFinishedHedges, listHedgedTickers, listHedgeFillsBetween } from "../portfolio/db.js";
 import { PublicKey } from "@solana/web3.js";
 import { getRawTokenBalance } from "../wallet/balances.js";
 import { resolveTicker } from "../xstocks/resolver.js";
@@ -13,7 +13,7 @@ const DUST_USD = 1;
 export function simulatedOpenUsd(now?: { ticker: string; price: number }): number {
   let total = 0;
   for (const ticker of listHedgedTickers()) {
-    const fills = listHedgeFillsBetween(ticker, 0, Date.now() + 1);
+    const fills = listHedgeFillsBetween(ticker, 0, FOREVER);
     const price = now?.ticker === ticker ? now.price : (fills.at(-1)?.priceUsd ?? 0);
     total += Math.max(0, -hedgePnlAt(fills, price).netShares) * price;
   }
@@ -24,7 +24,7 @@ export function simulatedOpenUsd(now?: { ticker: string; price: number }): numbe
 export function simulatedOpenSince(): number | null {
   let oldest: number | null = null;
   for (const ticker of listHedgedTickers()) {
-    const fills = listHedgeFillsBetween(ticker, 0, Date.now() + 1);
+    const fills = listHedgeFillsBetween(ticker, 0, FOREVER);
     let since: number | null = null;
     fills.forEach((fill, i) => {
       const openUsd = -hedgePnlAt(fills.slice(0, i + 1), fill.priceUsd).netShares * fill.priceUsd;

@@ -37,28 +37,48 @@ const usable = (price: number) => Number.isFinite(price) && price > 0;
 export function closingPrice(livePrice: number, oraclePrice: number): number {
   if (!usable(livePrice) && !usable(oraclePrice)) throw new RiskLimitError("there is no usable price, so nothing was done");
   if (!usable(livePrice)) return oraclePrice;
-  return usable(oraclePrice) && livePrice < oraclePrice / (1 + MAX_LIVE_ABOVE_ORACLE_PCT / 100) ? oraclePrice : livePrice;
+  return usable(oraclePrice) && livePrice < oraclePrice / (1 + LIVE_TOO_LOW_PCT / 100) ? oraclePrice : livePrice;
 }
 
-/** Above Kamino's price by more than this, a buyback needs a second yes. */
-export const MAX_LIVE_ABOVE_ORACLE_PCT = 25;
+/** Below Kamino's price by more than this, the live one is taken to be wrong when closing. */
+const LIVE_TOO_LOW_PCT = 25;
+/** Worse for the user than Kamino's price by more than this, a trade needs a second yes. */
+export const DOUBT_CLOSING_PCT = 10;
+const DOUBT_CLOSING_ALONE_PCT = 25;
+export const DOUBT_OPENING_PCT = 4;
 const ASKED_AGAIN_FOR_MS = 10 * 60_000;
+/** Faster than anyone reads two prices, so it was a double press. */
+const NOT_READ_YET_MS = 1_500;
 const doubts = new Map<string, { price: number; at: number }>();
 
 /**
- * The live price and the quote come from the same company, so a wrong one could buy back at any price. When it is far
- * above Kamino's, the first try is refused with both prices. Trying again soon at about that price is the second yes,
- * so closing is never impossible.
+ * The live price and the quote come from the same company, so when that price is wrong, or somebody pushed it, the
+ * trade would be bad and still look fair. When it is much worse for the user than Kamino's, the first try is refused with
+ * both prices. Trying again soon at about that price is the second yes, so closing is never impossible.
  */
-export function assertPriceBelievable(key: string, livePrice: number, oraclePrice: number, someoneIsThere: boolean, now = Date.now()): void {
-  if (!usable(livePrice) || !usable(oraclePrice) || livePrice <= oraclePrice * (1 + MAX_LIVE_ABOVE_ORACLE_PCT / 100)) return;
-  const shown = doubts.get(key);
-  if (shown && now - shown.at <= ASKED_AGAIN_FOR_MS && livePrice <= shown.price * (1 + MAX_BUYBACK_LOSS_PCT / 100)) return;
-  if (someoneIsThere) doubts.set(key, { price: livePrice, at: now });
+export function assertPriceBelievable(key: string, side: "open" | "close", livePrice: number, oraclePrice: number, someoneIsThere: boolean, now = Date.now()): void {
+  if (!usable(livePrice) || !usable(oraclePrice)) return;
+  // Opening sells, so a low price is the bad one. Closing buys.
+  const worsePct = (side === "open" ? oraclePrice / livePrice - 1 : livePrice / oraclePrice - 1) * 100;
+  // With nobody there to say yes, refusing to close too easily would be the bigger danger.
+  if (worsePct <= (side === "open" ? DOUBT_OPENING_PCT : someoneIsThere ? DOUBT_CLOSING_PCT : DOUBT_CLOSING_ALONE_PCT)) return;
+  const doubt = `${side}:${key}`;
+  const shown = doubts.get(doubt);
+  const same = shown && (side === "open" ? livePrice >= shown.price * (1 - MAX_SALE_LOSS_PCT / 100) : livePrice <= shown.price * (1 + MAX_BUYBACK_LOSS_PCT / 100));
+  const age = shown ? now - shown.at : Infinity;
+  if (same && age >= NOT_READ_YET_MS && age <= ASKED_AGAIN_FOR_MS) return;
+  if (someoneIsThere && !(same && age < NOT_READ_YET_MS)) doubts.set(doubt, { price: livePrice, at: now });
   throw new RiskLimitError(
-    `the live price ($${livePrice.toFixed(2)}) is far above Kamino's ($${oraclePrice.toFixed(2)}), so it may be wrong, and nothing was bought. ` +
-      `Check the price somewhere else. If it is right, close the hedge again within 10 minutes`
+    `the live price ($${livePrice.toFixed(2)}) is ${worsePct.toFixed(0)}% ${side === "open" ? "below" : "above"} Kamino's ($${oraclePrice.toFixed(2)}), so it may be wrong, and nothing was ${side === "open" ? "borrowed or sold" : "bought"}. ` +
+      `Check the price somewhere else. If it is right, ${side === "open" ? "open" : "close"} the hedge again within 10 minutes`
   );
+}
+
+/** For what the wallet is asked: says so when the worst price is clearly worse than Kamino's, which has nothing to do with the one trading. */
+export function comparedWithOracle(side: "open" | "close", worstPrice: number, oraclePrice: number): string {
+  if (!usable(worstPrice) || !usable(oraclePrice)) return "";
+  const worsePct = (side === "open" ? 1 - worstPrice / oraclePrice : worstPrice / oraclePrice - 1) * 100;
+  return worsePct > 3 ? ` At worst, that is ${worsePct.toFixed(0)}% ${side === "open" ? "less" : "more"} than Kamino's price for it.` : "";
 }
 
 export function assertSalePrice(worstPrice: number, referencePrice: number): void {

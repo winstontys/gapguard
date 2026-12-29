@@ -30,7 +30,8 @@ const { port } = await vi.hoisted(async () => {
   return { port };
 });
 
-import { notifyUser } from "../src/alerts.js";
+import { request } from "node:http";
+import { listAlerts, notifyUser } from "../src/alerts.js";
 import { listBrokerAccounts, removeAccounts, removeDoubtfulAccount, saveAccounts } from "../src/brokerage/store.js";
 import { createGapMonitor } from "../src/market/monitor.js";
 import { addHolding, clearHoldings, finishHedge, getDb, getRollingHedgeUsd, insertHedge, insertHedgeStep, listHedgeSteps, listHoldings, listPendingHedges, removeHolding, settleHedgeStep } from "../src/portfolio/db.js";
@@ -38,8 +39,8 @@ import { protectionPerUser } from "../src/protection/engine.js";
 import { getProposal, insertProposal, moveProposal } from "../src/protection/proposals.js";
 import { SettingsStore } from "../src/settings.js";
 import { currentUserId, OWNER_ID, runAsUser } from "../src/users/context.js";
-import { codeAt } from "../src/users/totp.js";
-import { forEachUser, issueCode, setDisabled, setEmail } from "../src/users/users.js";
+import { codeAt, finishTwoFactor, startTwoFactor } from "../src/users/totp.js";
+import { checkLogin, forEachUser, issueCode, setDisabled, setEmail, setPassword } from "../src/users/users.js";
 import { startWebServer } from "../src/web/server.js";
 
 const ORIGIN = `http://localhost:${port}`;
@@ -451,6 +452,60 @@ describe("accounts over the web", () => {
     const other = browser();
     await other.post("/api/auth/login", OWNER);
     expect((await other.post("/api/auth/login", ANA)).status).toBe(429);
+  });
+
+  /** Sends the headers and the first byte, then the rest once `meanwhile` is done. */
+  async function heldOpen(cookie: string, path: string, body: unknown, meanwhile: () => Promise<unknown>): Promise<number> {
+    const text = JSON.stringify(body);
+    return new Promise((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, path, method: "POST", headers: { Host: `localhost:${port}`, "Content-Type": "application/json", "X-Gap-Guard": "1", "Content-Length": Buffer.byteLength(text), Cookie: `gapguard=${cookie}`, "X-Forwarded-For": "203.0.113.250" } }, (res) => (res.resume(), resolve(res.statusCode!)));
+      req.on("error", reject);
+      req.write(text[0]!);
+      setTimeout(() => void meanwhile().then(() => req.end(text.slice(1)), reject), 50);
+    });
+  }
+
+  it("a request held open while its session ends does nothing", async () => {
+    const zoe = { email: "zoe@example.com", password: "zoe's test password" };
+    const thief = browser();
+    await thief.post("/api/auth/signup", { ...zoe, invite: invite() });
+    const id = getDb().prepare("SELECT id FROM users WHERE email = ?").pluck().get(zoe.email) as number;
+    const count = () => getDb().prepare("SELECT COUNT(*) FROM holdings WHERE user_id = ?").pluck().get(id);
+    expect(await heldOpen(thief.cookie, "/api/holdings", { ticker: "TSLA", shares: 1 }, async () => {})).toBe(200);
+    expect(count()).toBe(1);
+    expect(await heldOpen(thief.cookie, "/api/holdings", { ticker: "TSLA", shares: 1 }, () => setPassword(id, "a new test password"))).toBe(401);
+    expect(count()).toBe(1);
+
+    // Neither does signing in with the old password while it is being changed.
+    const slow = checkLogin(zoe.email, "a new test password");
+    await setPassword(id, "a newer test password");
+    expect(await slow).toBeNull();
+  });
+
+  it("a stolen session can't lock the owner out or delete the account minutes after the password was typed", async () => {
+    const kim = browser();
+    await kim.post("/api/auth/signup", { email: "kim@example.com", password: "kim's test password", invite: invite() });
+    getDb().prepare("UPDATE sessions SET confirmed_ts = ? WHERE user_id = (SELECT id FROM users WHERE email = 'kim@example.com')").run(Date.now() - 5 * 60_000);
+    for (const path of ["/api/account/two-factor/start", "/api/account/delete"]) expect(await kim.post(path), path).toMatchObject({ status: 403, body: { confirm: true } });
+  });
+
+  it("wrong two-factor codes are stopped after ten, and the user hears about it, but not in their own browser", async () => {
+    const lee = { email: "lee@example.com", password: "lee's test password" };
+    const home = browser();
+    await home.post("/api/auth/signup", { ...lee, invite: invite() });
+    const id = getDb().prepare("SELECT id FROM users WHERE email = ?").pluck().get(lee.email) as number;
+    const { key } = runAsUser(id, () => startTwoFactor(id, lee.email));
+    const bytes = Buffer.from(([...key].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("").match(/.{8}/g) ?? []).map((b) => parseInt(b, 2)));
+    const step = Math.floor(Date.now() / 30_000);
+    expect(finishTwoFactor(id, codeAt(bytes, step))).toBeTruthy();
+    const valid = new Set([-2, -1, 0, 1, 2, 3].map((d) => codeAt(bytes, step + d)));
+    const wrong = ["000000", "111111", "222222", "333333"].find((c) => !valid.has(c))!;
+    let last = 0;
+    for (let i = 0; i < 11; i++) last = (await browser().post("/api/auth/login", { ...lee, code: wrong })).status;
+    expect(last).toBe(429);
+    expect((await browser().post("/api/auth/login", { ...lee, code: codeAt(bytes, step + 1) })).status).toBe(429);
+    expect((await home.post("/api/auth/login", { ...lee, code: codeAt(bytes, step + 1) })).status).toBe(200);
+    expect(runAsUser(id, () => listAlerts()).some((a) => a.text.includes("Someone may know your password"))).toBe(true);
   });
 
   it("deleting an account removes everything of theirs and nothing of anyone else's", async () => {
