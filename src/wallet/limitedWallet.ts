@@ -26,6 +26,7 @@ import { requestApproval } from "./approvals.js";
 import { getRawTokenBalance } from "./balances.js";
 import { getConnection } from "./connection.js";
 import { buildFor, sendBuilt, wrapRuns, type BuiltTx, type HedgeWallet } from "./hedgeWallet.js";
+import { assertLocalCopy } from "./localCopy.js";
 import { verifiedWallet } from "./ownership.js";
 
 /*
@@ -256,6 +257,7 @@ export function limitedHedgeWallet(row: LimitedWalletRow): HedgeWallet {
       return { left: free < rule.left ? free : rule.left, feesLeft: BigInt(fees), refillsInMs: rule.refillsInMs, low: free < rule.left };
     },
     async sign(txs) {
+      await assertLocalCopy();
       for (const { tx } of txs) tx.sign([signer]);
       return txs;
     },

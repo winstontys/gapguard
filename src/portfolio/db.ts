@@ -350,6 +350,9 @@ export interface HedgeFill {
 }
 
 /** Executed (or dry-run) hedges for one xStock with ts in [fromTs, toTs), oldest first. Failed attempts excluded. */
+/** For everything up to now, also when the computer's clock was set back since. */
+export const FOREVER = Number.MAX_SAFE_INTEGER;
+
 export function listHedgeFillsBetween(xstockTicker: string, fromTs: number, toTs: number): HedgeFill[] {
   const db = getDb();
   return db

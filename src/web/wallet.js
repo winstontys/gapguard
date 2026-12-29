@@ -42,11 +42,18 @@
 
   /* ---------- finding wallets ---------- */
 
+  /** Names that more than one extension uses. One of them may only pretend. */
+  const doubled = new Set();
+
   function register(...wallets) {
     for (const wallet of wallets) {
       const known = WALLETS.some((w) => w.name === wallet?.name);
       // Some wallets register once per blockchain under the same name. Only the Solana one counts.
-      if (!known || !wallet.chains?.includes(MAINNET) || !wallet.features?.["standard:connect"] || found.has(wallet.name)) continue;
+      if (!known || !wallet.chains?.includes(MAINNET) || !wallet.features?.["standard:connect"] ) continue;
+      if (found.has(wallet.name)) {
+        if (found.get(wallet.name) !== wallet) doubled.add(wallet.name);
+        continue;
+      }
       found.set(wallet.name, wallet);
       if (!current && !waitingFor && remembered() === wallet.name) void connect(wallet.name, true);
     }
@@ -87,7 +94,8 @@
       forget();
       current = { wallet, address, stopListening: listen(wallet) };
       remember(name);
-      if (!silent) page.say(`${name} is connected.`);
+      if (doubled.has(name)) page.say(`Two extensions in this browser call themselves ${name}, and one may be fake. Compare the address here with the one in your wallet before you send it money.`, false);
+      else if (!silent) page.say(`${name} is connected.`);
       void loadBalance();
       void loadHedging();
     } catch {
@@ -232,7 +240,8 @@
     } catch {
       await decline();
     } finally {
-      closeAsk();
+      // By now it may show a newer request, which this answer has nothing to do with.
+      if (shownRequest === request.id) closeAsk();
     }
   }
 

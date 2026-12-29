@@ -18,6 +18,12 @@ export class RateLimit {
     return true;
   }
 
+  /** Whether the limit is used up, without counting an attempt. */
+  used(key: string): boolean {
+    const current = this.windows.get(key);
+    return current !== undefined && current.ends > this.now() && current.count >= this.max;
+  }
+
   reset(key: string): void {
     this.windows.delete(key);
   }

@@ -1,6 +1,8 @@
 import { config, isLocal } from "../config.js";
 
-let answer: boolean | undefined;
+/** Only for a moment: something else, such as a tunnel to the real network, may take the copy's place on the same port. */
+const ANSWER_COUNTS_MS = 3_000;
+let yesAt = -Infinity;
 
 /**
  * Whether the RPC is a surfpool copy of Solana on this computer, where money is fake. A local address alone doesn't
@@ -9,7 +11,7 @@ let answer: boolean | undefined;
  */
 export async function isLocalCopy(): Promise<boolean> {
   if (!isLocal(config.SOLANA_RPC_URL)) return false;
-  if (answer !== undefined) return answer;
+  if (Math.abs(Date.now() - yesAt) < ANSWER_COUNTS_MS) return true;
   const res = await fetch(config.SOLANA_RPC_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -17,8 +19,9 @@ export async function isLocalCopy(): Promise<boolean> {
   });
   const { result } = (await res.json()) as { result?: Record<string, unknown> };
   if (!result) throw new Error("the Solana RPC didn't say what it is");
-  answer = typeof result["surfnet-version"] === "string";
-  return answer;
+  const yes = typeof result["surfnet-version"] === "string";
+  yesAt = yes ? Date.now() : -Infinity;
+  return yes;
 }
 
 export async function assertLocalCopy(): Promise<void> {

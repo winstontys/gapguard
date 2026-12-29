@@ -73,7 +73,11 @@ export async function signUp(input: { email: unknown; password: unknown; invite:
 /** The account these belong to, or null. Never says which half was wrong. */
 export async function checkLogin(email: unknown, password: unknown): Promise<User | null> {
   const user = typeof email === "string" ? findUserByEmail(email) : undefined;
-  return (await passwordMatches(user?.id, password)) && user && user.disabledTs === null ? user : null;
+  const hash = () => user && getDb().prepare(`SELECT password_hash FROM users WHERE id = ? AND disabled_ts IS NULL`).pluck().get(user.id);
+  const before = hash();
+  const right = await passwordMatches(user?.id, password);
+  // Checking takes a moment, in which the password may have been changed or the account switched off.
+  return right && user && before && hash() === before ? user : null;
 }
 
 export function hasPassword(userId: number): boolean {

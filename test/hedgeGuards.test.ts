@@ -277,10 +277,16 @@ describe("prices", () => {
   });
 
   it("size a short by the higher price when they differ a little", async () => {
-    Object.assign(s, { live: 100, oracle: 105 });
+    Object.assign(s, { live: 100, oracle: 103 });
     const app = await boot("mainnet-live");
     await app.hedge("open", 50);
-    expect(Number(s.borrowed) / 1e8).toBeCloseTo(50 / 105, 5);
+    expect(Number(s.borrowed) / 1e8).toBeCloseTo(50 / 103, 5);
+  });
+
+  it("refuse a short when the live price is well below Kamino's and nobody is there to look", async () => {
+    Object.assign(s, { live: 94, oracle: 100 });
+    const app = await boot("mainnet-live");
+    await app.expectRefused(app.hedge("open", 50), /6% below Kamino's/);
   });
 
   it("refuse a sale far below the market before anything is borrowed", async () => {

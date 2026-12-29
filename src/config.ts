@@ -14,6 +14,13 @@ const secureUrl = z
     return protocol === "https:" || (protocol === "http:" && LOCAL_HOSTS.includes(hostname));
   }, "must be an https:// address");
 
+/** What the network says about balances, loans and trial runs is relied on, and the address may hold a key. */
+const solanaUrl = (scheme: "https:" | "wss:") =>
+  z
+    .string()
+    .url()
+    .refine((value) => URL.canParse(value) && (new URL(value).protocol === scheme || isLocal(value)), `must be a ${scheme}// address`);
+
 /** 32 random bytes in base64: `openssl rand -base64 32`. */
 const encryptionKey = z
   .string()
@@ -46,8 +53,8 @@ const envSchema = z
     ENCRYPTION_KEY: encryptionKey,
     /** The key before this one, while changing it: see docs/hosting.md. */
     ENCRYPTION_KEY_OLD: encryptionKey,
-    SOLANA_RPC_URL: z.string().url(),
-    SOLANA_WS_URL: z.string().url(),
+    SOLANA_RPC_URL: solanaUrl("https:"),
+    SOLANA_WS_URL: solanaUrl("wss:"),
     // Reads the balance of a wallet connected in the dashboard. Has to be a mainnet endpoint.
     WALLET_BALANCE_RPC_URL: secureUrl.default("https://api.mainnet-beta.solana.com"),
     // Testing only: hedges are signed with the key below instead of a user's wallet. Needs a local copy of Solana.
@@ -74,20 +81,20 @@ const envSchema = z
     REAL_MONEY_MAX_OPEN_USD: z.coerce.number().positive().max(10_000).default(250),
     MIN_SECONDS_BETWEEN_HEDGES: z.coerce.number().nonnegative(),
     GAP_ALERT_THRESHOLD_PCT: z.coerce.number().nonnegative().default(2),
-    GAP_POLL_INTERVAL_SECONDS: z.coerce.number().positive().default(60),
+    GAP_POLL_INTERVAL_SECONDS: z.coerce.number().positive().max(300).default(60),
     // Optional: a SnapTrade Personal API key, to load holdings from real brokerage accounts (read-only).
     SNAPTRADE_CLIENT_ID: z.string().trim().default(""),
     SNAPTRADE_CONSUMER_KEY: z.string().trim().default(""),
     // A Personal key reaches one person's accounts, so with accounts on only the owner can use it. A
     // Commercial key gives every user their own connections.
     SNAPTRADE_PLAN: z.enum(["personal", "commercial"]).default("personal"),
-    SNAPTRADE_BASE_URL: z.string().url().default("https://api.snaptrade.com"),
-    MOOMOO_BASE_URL: z.string().url().default("https://webapi.moomoo.com"),
+    SNAPTRADE_BASE_URL: secureUrl.default("https://api.snaptrade.com"),
+    MOOMOO_BASE_URL: secureUrl.default("https://webapi.moomoo.com"),
     // SnapTrade asks for at most one read per account every 10 minutes.
     BROKERAGE_SYNC_MINUTES: z.coerce.number().min(10).max(1440).default(60),
     // Alert when a further rise of this many percent in the shorted xStock would liquidate the loan.
-    LIQUIDATION_WARN_BUFFER_PCT: z.coerce.number().positive().default(25),
-    LIQUIDATION_URGENT_BUFFER_PCT: z.coerce.number().positive().default(10),
+    LIQUIDATION_WARN_BUFFER_PCT: z.coerce.number().min(10).default(25),
+    LIQUIDATION_URGENT_BUFFER_PCT: z.coerce.number().min(3).default(10),
     LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).default("info"),
   })
   // A key in a file has no limits and asks nobody, so it must never reach real money.
@@ -101,6 +108,12 @@ const envSchema = z
   })
   .refine((env) => !env.HOSTED || env.PUBLIC_URL, { message: "HOSTED needs the address people open, e.g. https://gapguard.example.com", path: ["PUBLIC_URL"] })
   .refine((env) => !env.HOSTED || env.ENCRYPTION_KEY, { message: "HOSTED needs a key: run `openssl rand -base64 32`", path: ["ENCRYPTION_KEY"] })
+  // Without it everyone looks like one visitor, and one stranger's wrong passwords would lock out everybody.
+  .refine((env) => !env.HOSTED || env.TRUSTED_PROXIES > 0, { message: "HOSTED needs at least 1: https is handled by a proxy in front of the app", path: ["TRUSTED_PROXIES"] })
+  .refine((env) => !env.PUSH_STAND_IN || (!env.HOSTED && env.RUN_MODE !== "mainnet-live") || isLocal(env.SOLANA_RPC_URL), {
+    message: "PUSH_STAND_IN is for tests against a local copy of Solana",
+    path: ["PUSH_STAND_IN"],
+  })
   // One key in the server's settings must never trade for, or be reachable by, other people.
   .refine((env) => !env.HOSTED || (!env.TEST_WALLET && !env.WALLET_PRIVATE_KEY && !env.WALLET_KEYPAIR_PATH), {
     message: "HOSTED must not be given a wallet key: each user's own wallet pays for their hedges",
@@ -123,10 +136,11 @@ const envSchema = z
 export type RunMode = z.infer<typeof runModeSchema>;
 
 function loadConfig() {
-  const parsed = envSchema.safeParse(
-    // Hosts choose the port through PORT.
-    process.env.HOSTED === "true" ? { ...process.env, WEB_PORT: process.env.WEB_PORT || process.env.PORT } : process.env
-  );
+  // A blank number would count as 0, so blank means not set. A blank HOSTED or REQUIRE_SIGN_IN is a mistake worth stopping for.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name, value]) => value?.trim() || name === "HOSTED" || name === "REQUIRE_SIGN_IN"));
+  // Hosts choose the port through PORT.
+  if (env.HOSTED === "true") env.WEB_PORT ??= env.PORT;
+  const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`).join("\n");
     throw new Error(`Invalid configuration:\n${issues}`);

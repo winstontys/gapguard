@@ -1,4 +1,4 @@
-import { address, createNoopSigner, createSolanaRpc } from "@solana/kit";
+import { address, createNoopSigner, createDefaultRpcTransport, createSolanaRpcFromTransport } from "@solana/kit";
 import { ComputeBudgetProgram, PublicKey, TransactionInstruction } from "@solana/web3.js";
 import {
   DEFAULT_RECENT_SLOT_DURATION_MS,
@@ -13,12 +13,16 @@ import {
 } from "@kamino-finance/klend-sdk";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import { getConnection } from "../wallet/connection.js";
+import { getConnection, SOLANA_TIMEOUT_MS } from "../wallet/connection.js";
 import { buildFor, loadTables, sendAll, TooLargeError, type BuiltTx, type HedgeWallet } from "../wallet/hedgeWallet.js";
 import { TxRejectedError, type OnSigned } from "../wallet/send.js";
 import { USDC_MINT } from "./jupiter.js";
 
-const rpc = createSolanaRpc(config.SOLANA_RPC_URL);
+const transport = createDefaultRpcTransport({ url: config.SOLANA_RPC_URL });
+const rpc = createSolanaRpcFromTransport(((request) => {
+  const late = AbortSignal.timeout(SOLANA_TIMEOUT_MS);
+  return transport({ ...request, signal: request.signal ? AbortSignal.any([request.signal, late]) : late });
+}) as typeof transport);
 const EXTRA_COMPUTE_UNITS = 1_000_000;
 /**
  * The most, and the least, a lending step pays the network extra, so it isn't left behind when the market is busy.
@@ -48,7 +52,7 @@ async function getMarket(): Promise<KaminoMarket> {
       throw err;
     });
   const market = await marketPromise;
-  if (Date.now() - lastRefreshTs > MARKET_REFRESH_MS) {
+  if (Math.abs(Date.now() - lastRefreshTs) > MARKET_REFRESH_MS) {
     // Several users' checks come at once, and one reload is enough for all of them.
     refreshing ??= market
       .refreshAll()

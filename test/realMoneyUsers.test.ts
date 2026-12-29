@@ -12,7 +12,7 @@ const chain = vi.hoisted(() => {
     WALLET_KEYPAIR_PATH: "",
     SOLANA_RPC_URL: "http://127.0.0.1:1/v2/a-paid-key",
     SOLANA_WS_URL: "ws://127.0.0.1:1",
-    GAP_POLL_INTERVAL_SECONDS: "3600",
+    GAP_POLL_INTERVAL_SECONDS: "300",
     DATABASE_PATH: ":memory:",
     LOG_LEVEL: "silent",
   });

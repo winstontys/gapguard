@@ -2,8 +2,8 @@ import { randomBytes } from "node:crypto";
 import type { PublicKey } from "@solana/web3.js";
 import { appUrl } from "../config.js";
 import { logger } from "../logger.js";
-import { getDb } from "../portfolio/db.js";
-import { currentUserId } from "../users/context.js";
+import { getDb, hasHedgedFrom } from "../portfolio/db.js";
+import { currentUserId, runAsUser } from "../users/context.js";
 import { getUser } from "../users/users.js";
 import { isSignedBy } from "./signature.js";
 import { parseAddress, WalletAddressError } from "./userWallet.js";
@@ -29,12 +29,11 @@ export interface VerifiedWallet {
   walletName: string;
 }
 
-/** So that nobody can be talked into signing for somebody else's account. Partly hidden, because it may be shown on a shared screen. */
+/** So that nobody can be talked into signing for somebody else's account. In full, because a stranger can pick an email that looks the same when shortened. */
 function accountLine(): string[] {
   const email = getUser(currentUserId())?.email;
   if (!email) return [];
-  const [name = "", host = ""] = email.split("@");
-  return [`Links it to the Afterbell account: ${name.slice(0, 2)}…@${host}`, "If that isn't your account, don't sign."];
+  return [`Links it to the Afterbell account: ${email}`, "If that isn't your account, don't sign."];
 }
 
 /** The message to sign. Asking again replaces the one before. */
@@ -69,8 +68,15 @@ export function finishOwnershipProof(signature: unknown, walletName: unknown, no
   if (!isSignedBy(challenge.owner, Buffer.from(challenge.message, "utf-8"), bytes)) {
     throw new WalletAddressError("The signature doesn't match this wallet, so it wasn't confirmed.");
   }
-  const taken = getDb().prepare(`SELECT 1 FROM user_wallets WHERE address = ? AND user_id != ?`).get(challenge.owner.toBase58(), userId);
-  if (taken) throw new WalletAddressError("This wallet already pays for hedges on another Afterbell account. Remove it there first, or use another wallet.");
+  const elsewhere = getDb().prepare(`SELECT user_id FROM user_wallets WHERE address = ? AND user_id != ?`).pluck().get(challenge.owner.toBase58(), userId) as number | undefined;
+  if (elsewhere !== undefined) {
+    // Whoever holds the key decides. Unless that account hedged with it, because then it still has to look after the loan.
+    if (runAsUser(elsewhere, () => hasHedgedFrom(challenge.owner.toBase58()))) {
+      throw new WalletAddressError("This wallet already pays for hedges on another Afterbell account. Remove it there first, or use another wallet.");
+    }
+    getDb().prepare(`DELETE FROM user_wallets WHERE user_id = ?`).run(elsewhere);
+    logger.warn({ userId, elsewhere }, "wallet moved to another account");
+  }
   const wallet = { address: challenge.owner.toBase58(), walletName: WALLET_NAMES.find((n) => n === walletName) ?? "Wallet" };
   getDb()
     .prepare(

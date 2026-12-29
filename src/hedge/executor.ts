@@ -10,9 +10,9 @@ import { assertNothingHalfFinished, simulatedOpenUsd } from "./openShorts.js";
 import { assertCanSign, assertOnlyOurLoans, currentHedgeWallet, hedgeWalletMode, leavesOnlyInterest, loanToClose, mayHoldOurSecurity, readHedgeAccounts, walletToClose } from "./wallets.js";
 import { assertHedgeAllowed, assertLtvAllowed, assertOpenTotalAllowed, assertUnwindAllowed, RiskLimitError, WalletSpentError } from "./riskLimits.js";
 import { askedNow, stopsPressed, type AskedAt, type Settings } from "../settings.js";
-import { finishHedge, insertHedge, leftoverStock, listHedgeFillsBetween, listHedgeSteps, listPendingHedges } from "../portfolio/db.js";
+import { finishHedge, insertHedge, leftoverStock, FOREVER, listHedgeFillsBetween, listHedgeSteps, listPendingHedges } from "../portfolio/db.js";
 import { accountsToOpen, executeSwap, getQuote, precheckSwap, prepareSwap, USDC_MINT, type JupiterQuote } from "./jupiter.js";
-import { assertBuybackPrice, assertPriceBelievable, assertSalePrice, closingPrice, openingPrice } from "./priceCheck.js";
+import { assertBuybackPrice, assertPriceBelievable, assertSalePrice, closingPrice, comparedWithOracle, openingPrice } from "./priceCheck.js";
 import { OutcomeUnknownError, runStep, withHedgeLock } from "./journal.js";
 import { executeKaminoOp, getShortContext, prepareKaminoOp, sendKaminoOp, type KaminoAccount, type KaminoOp } from "./kamino.js";
 import { affordableRepay, buybackRaw, collateralTopUpUsd, projectedLtv, toRaw, toRawCeil } from "./shortMath.js";
@@ -66,10 +66,12 @@ function errMessage(err: unknown): string {
   return redact(err instanceof Error ? err.message : String(err));
 }
 
+const worstSale = (quote: JupiterQuote, xstock: XStockEntry) => Number(quote.otherAmountThreshold) / 10 ** USDC_DECIMALS / (Number(quote.inAmount) / 10 ** xstock.decimals);
+
 /** Quote for selling an xStock, refused if even its worst case is far below `referencePrice`. */
 async function saleQuote(xstock: XStockEntry, qtyBase: bigint, referencePrice: number): Promise<JupiterQuote> {
   const quote = await getQuote(xstock.mint, USDC_MINT, qtyBase, SLIPPAGE_BPS);
-  assertSalePrice(Number(quote.otherAmountThreshold) / 10 ** USDC_DECIMALS / (Number(quote.inAmount) / 10 ** xstock.decimals), referencePrice);
+  assertSalePrice(worstSale(quote, xstock), referencePrice);
   return quote;
 }
 
@@ -170,6 +172,8 @@ export const FEES_TO_CLOSE = 5_000_000n;
 const FIRST_LOAN_LAMPORTS = 40_000_000n;
 /** A hedge loses money when the stock rises, so this much of it has to be in the wallet on top of the security, or it couldn't be closed again. */
 const ROOM_TO_CLOSE = 0.25;
+/** Real hedges need 4 to 6 times their size. More than this means a wrong answer from the network. */
+const MOST_SECURITY_TIMES = 10;
 /** Below this, or below a tenth of what is open, closing part of a hedge isn't worth the fees. */
 const MIN_PART_USD = 1;
 
@@ -219,6 +223,7 @@ async function openShort(
   assertOpenTotalAllowed(elsewhere.reduce((sum, a) => sum + a.account.debtUsd, ctx.account.debtUsd), usdAmount, settings());
 
   const qty = usdAmount / openingPrice(live.usd, ctx.oraclePriceUsd);
+  assertPriceBelievable(`${currentUserId()}:${xstock.ticker}`, "open", live.usd, ctx.oraclePriceUsd, wallet.interactive);
   if (qty > ctx.availableQty) {
     throw new RiskLimitError(`Kamino only has ${ctx.availableQty.toFixed(4)} ${xstock.ticker} available to borrow`);
   }
@@ -233,6 +238,9 @@ async function openShort(
   const topUpUsd = collateralTopUpUsd(sizing);
   const ltvAfter = projectedLtv({ ...sizing, topUpUsd });
   assertLtvAllowed(ltvAfter);
+  if (topUpUsd > (usdAmount + ctx.account.debtUsd) * MOST_SECURITY_TIMES) {
+    throw new RiskLimitError(`Kamino seems to ask for $${topUpUsd.toFixed(0)} of security for a $${usdAmount.toFixed(2)} hedge, which can't be right, so nothing was done`);
+  }
 
   const depositUsdcBase = toRawCeil(topUpUsd, USDC_DECIMALS);
   const usdcHeld = await getRawTokenBalance(owner, USDC_MINT);
@@ -263,7 +271,7 @@ async function openShort(
   let approved: SignedSwap | undefined;
   if (wallet.interactive) {
     const lending = await prepareKaminoOp(wallet, borrow, borrowText);
-    const sale = await prepareSwap(wallet, quote, sellText(quote, xstock, live.shares), true);
+    const sale = await prepareSwap(wallet, quote, sellText(quote, xstock, live.shares) + comparedWithOracle("open", worstSale(quote, xstock), ctx.oraclePriceUsd), true);
     const signed = await signTogether(wallet, [...lending, sale], beforeSend);
     approved = { built: signed.at(-1)!, priceUsd: salePrice(quote, xstock, live.shares) };
     sendBorrow = (onSigned) => sendKaminoOp(signed.slice(0, -1), onSigned);
@@ -387,7 +395,7 @@ export async function closeShort(
     const ours = ((leftover?.qty ?? 0n) * 102n) / 100n;
     const xstockHeld = held < ours ? held : ours;
     let needRaw = buybackRaw(repayRaw, xstockHeld, buybackBufferBps);
-    if (needRaw > 0n) assertPriceBelievable(`${currentUserId()}:${xstock.ticker}`, live.usd, ctx.oraclePriceUsd, wallet.interactive);
+    if (needRaw > 0n) assertPriceBelievable(`${currentUserId()}:${xstock.ticker}`, "close", live.usd, ctx.oraclePriceUsd, wallet.interactive);
     let quote = needRaw > 0n ? await payableBuyback(wallet, xstock, needRaw, refPrice) : undefined;
     // After a big price rise, buying all of it back can cost more than the wallet has or may spend at once.
     // Closing what it can cover leaves less open than closing nothing.
@@ -426,7 +434,7 @@ export async function closeShort(
         { mint: xstock.mint, amount: (repayRaw * 1005n) / 1000n },
       ]);
       priceUsd = Number(buyback.inAmount) / 10 ** USDC_DECIMALS / (Number(buyback.outAmount) / 10 ** xstock.decimals) / live.shares;
-      const buyText = `Buy at least ${tokens(BigInt(buyback.otherAmountThreshold), xstock, live.shares)} for ${usdcFromRaw(usdcBase)} USDC, to return what was borrowed.`;
+      const buyText = `Buy at least ${tokens(BigInt(buyback.otherAmountThreshold), xstock, live.shares)} for ${usdcFromRaw(usdcBase)} USDC, to return what was borrowed.${comparedWithOracle("close", Number(usdcBase) / 10 ** USDC_DECIMALS / (Number(buyback.otherAmountThreshold) / 10 ** xstock.decimals), ctx.oraclePriceUsd)}`;
       let send = async (onSigned: OnSigned) => {
         try {
           return await executeSwap(wallet, buyback, buyText, onSigned);
@@ -486,7 +494,7 @@ export async function closeShort(
   // Interest is bought back as well, and records go by what was sold. A finished close ends the hedge there too.
   let shares = repayQty * live.shares;
   if (closeAll && !rest) {
-    const open = protectionShortShares(listHedgeFillsBetween(xstock.ticker, 0, Date.now() + 1)).total;
+    const open = protectionShortShares(listHedgeFillsBetween(xstock.ticker, 0, FOREVER)).total;
     if (open > 0 && Math.abs(open - shares) <= open * RECORD_ROOM) shares = open;
   }
   return { usdAmount: shares * priceUsd, priceUsd, signatures, detail, rest, securityLeft };
@@ -539,7 +547,7 @@ export async function repayLoan(
 
 /** USD value of the simulated short still open on a ticker, from the dry-run ledger. */
 function simulatedShortUsd(xstockTicker: string, livePrice: number): number {
-  const { netShares } = hedgePnlAt(listHedgeFillsBetween(xstockTicker, 0, Date.now() + 1), livePrice);
+  const { netShares } = hedgePnlAt(listHedgeFillsBetween(xstockTicker, 0, FOREVER), livePrice);
   if (netShares >= -1e-9) throw new RiskLimitError(`there is no open ${resolveUnderlying(xstockTicker) ?? xstockTicker} hedge to close`);
   return -netShares * livePrice;
 }
@@ -614,6 +622,11 @@ export async function recordHedge(
   // Pressing Stop after this was asked for cancels it, even if hedging was stopped already.
   const afterStop = side === "unwind" && ASKED_BY_A_PERSON.has(triggeredBy) && asked.paused;
   const assertNotStopped = () => assertUnwindAllowed(current(), afterStop && stopsPressed() === asked.stops);
+  /** The user may lower a limit, or press Stop, while their wallet is asking. This hedge is already in the daily total. */
+  const assertStillWithin = () => {
+    assertNotStopped();
+    if (amount !== "all" && amount > current().maxUsdPerHedge) throw new RiskLimitError(`your limit per hedge is now $${current().maxUsdPerHedge}, so nothing was sent`);
+  };
   const assertAllowed = (price?: number) => {
     if (side === "open") {
       if (amount === "all") throw new Error("a hedge needs a USD amount");
@@ -667,7 +680,7 @@ export async function recordHedge(
     try {
       const r =
         side === "open" && amount !== "all"
-          ? await openShort(hedgeId, wallet, xstock, amount, gap.token, current, assertNotStopped)
+          ? await openShort(hedgeId, wallet, xstock, amount, gap.token, current, assertStillWithin)
           : await closeShort(hedgeId, wallet, xstock, amount, gap.token, undefined, assertNotStopped);
       finishHedge(hedgeId, {
         usdAmount: r.usdAmount,

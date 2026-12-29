@@ -14,7 +14,7 @@ import { getGapReading, getPriceReading, type GapReading, type PriceReading } fr
 import { markNoticed, wasNoticed } from "../market/notices.js";
 import { buildTrades } from "../web/trades.js";
 import { resolveUnderlying } from "../xstocks/underlying.js";
-import { getRollingHedgeUsd, listHedgedTickers, listHedgeFillsBetween, listHoldings, listLedger } from "../portfolio/db.js";
+import { getRollingHedgeUsd, listHedgedTickers, FOREVER, listHedgeFillsBetween, listHoldings, listLedger } from "../portfolio/db.js";
 import { askedNow, type AskedAt, type Settings, type SettingsStore } from "../settings.js";
 import { currentUserId } from "../users/context.js";
 import { forEachUser } from "../users/users.js";
@@ -232,12 +232,13 @@ export class Protection {
       const settings = this.settingsStore.get();
       const session = this.deps.session(now);
       const tooLate = now >= session.closeAt + OPEN_AFTER_CLOSE_MS;
+      // Also after Stop: it only looks, and a loan without a hedge costs money either way.
+      await this.lookAtLoans(now);
       if (settings.paused) {
         if (tooLate) await this.expire((p) => p.sessionEnd === session.reopenAt, "Hedging was stopped.");
         return this.tellLeftOpen(now);
       }
 
-      await this.lookAtLoans(now);
       await this.closeDue(now);
       this.dropClosed();
 
@@ -291,7 +292,7 @@ export class Protection {
   }
 
   private shortShares(xstockTicker: string): number {
-    return protectionShortShares(listHedgeFillsBetween(xstockTicker, 0, this.deps.now() + 1)).total;
+    return protectionShortShares(listHedgeFillsBetween(xstockTicker, 0, FOREVER)).total;
   }
 
   /** Afterbell was off or stopped for all of the time in which hedges open, so what it would have hedged has none. */
@@ -311,7 +312,7 @@ export class Protection {
   private async tellLeftOpen(now: number): Promise<void> {
     for (const xstockTicker of listHedgedTickers()) {
       const reopenedAt = lastSessionEnd(xstockTicker) ?? 0;
-      const { protection } = protectionShortShares(listHedgeFillsBetween(xstockTicker, 0, now + 1));
+      const { protection } = protectionShortShares(listHedgeFillsBetween(xstockTicker, 0, FOREVER));
       const notice = `stopped:${xstockTicker}`;
       if (protection === 0 || reopenedAt === 0 || reopenedAt > now || wasNoticed(reopenedAt, notice)) continue;
       const ticker = resolveUnderlying(xstockTicker) ?? xstockTicker;
@@ -414,7 +415,7 @@ export class Protection {
 
   /** The part of a hedge that is due to close, and since when. A real hedge opened by hand has nobody else to remind its owner. */
   private closing(xstockTicker: string, now: number): { due: number; total: number; reopenedAt: number } {
-    const fills = listHedgeFillsBetween(xstockTicker, 0, now + 1);
+    const fills = listHedgeFillsBetween(xstockTicker, 0, FOREVER);
     const { protection, total } = protectionShortShares(fills);
     const suggested = lastSessionEnd(xstockTicker) ?? 0;
     const opened = fills.filter((f) => f.side === "open").at(-1);
@@ -440,6 +441,13 @@ export class Protection {
       await this.tell(
         `ended:${xstockTicker}`,
         `*The ${ticker} hedge is gone*\nIts loan at Kamino doesn't exist any more, so it was closed outside Afterbell: by you, or by the lender because the loan grew too big. It no longer protects you. Look at your Kamino account to see what happened.`
+      );
+    }
+    for (const { xstockTicker, left } of loans.reduced) {
+      const ticker = resolveUnderlying(xstockTicker) ?? xstockTicker;
+      await this.tell(
+        `reduced:${xstockTicker}:${now}`,
+        `*The ${ticker} hedge got smaller*\nOnly about ${Math.round(left * 100)}% of it is left. The rest of its loan at Kamino was closed outside Afterbell: by you, or by the lender, who then also kept some of your security. Look at your Kamino account, and close the hedge if the stock keeps rising.`
       );
     }
     for (const { xstockTicker, usd: amount } of loans.stuck) {
@@ -531,7 +539,7 @@ export class Protection {
 
   private plan({ position, gap, risk }: Candidate, session: ClosedSession, settings: Settings, own?: Proposal, deciding = false): Plan {
     const now = this.deps.now();
-    const short = protectionShortShares(listHedgeFillsBetween(position.xstockTicker, 0, now + 1));
+    const short = protectionShortShares(listHedgeFillsBetween(position.xstockTicker, 0, FOREVER));
     // Two questions can't both be offered the same room. The first one asked keeps its place, and a yes goes before any question.
     const offered = this.undecidedOpens()
       .filter((p) => p.sessionEnd === session.reopenAt && p.xstockTicker !== position.xstockTicker && (p.status === "approved" || (!deciding && p.id < (own?.id ?? Infinity))))
@@ -667,6 +675,9 @@ export class Protection {
       throw new ProtectionError(plan.needsPerson);
     }
 
+    // Reading the prices takes a moment, in which the user may have stopped it.
+    const latest = this.settingsStore.get();
+    if (latest.paused || (by === "auto" && latest.protectionMode !== "auto")) throw new ProtectionError("You changed what Afterbell may do, so nothing was opened.");
     if (!moveProposal(id, proposal.status, "executing", now, by)) throw new ProtectionError("This hedge has already been decided.");
     try {
       const amount = Math.min(plan.usdAmount, proposal.usdAmount);
@@ -698,7 +709,7 @@ export class Protection {
     for (const [key, message] of [...this.unsent]) {
       const { open, proposal, until } = message.while ?? {};
       const over =
-        (open !== undefined && protectionShortShares(listHedgeFillsBetween(open, 0, now + 1)).total === 0) ||
+        (open !== undefined && protectionShortShares(listHedgeFillsBetween(open, 0, FOREVER)).total === 0) ||
         (proposal !== undefined && getProposal(proposal)?.status !== "pending") ||
         (until !== undefined && now >= until);
       if (over || now - message.since >= RESEND_FOR_MS) this.drop(key);

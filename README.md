@@ -36,7 +36,7 @@ PowerShell, run these one at a time:
 git clone https://github.com/winstontys/gapguard
 cd gapguard
 npm install
-cp .env.example .env
+cp .env.example .env && chmod 600 .env
 npm run dev
 ```
 
@@ -142,7 +142,7 @@ Everything is on one page, and it refreshes every 20 seconds.
 - **Your stocks** lists each holding with its move and whether it is hedged.
 - **What Afterbell is doing** shows the current step, any hedge waiting for your answer, open hedges and the
   latest actions and who decided each one.
-- **Hedge history** has every hedge with its profit or loss before fees, next to how far the stock itself moved.
+- **Hedge history** has every hedge with its estimated profit or loss before fees, interest and dividends, next to how far the stock itself moved.
   Practice and real results are never added together.
 - **The side panel** has the wallet and broker connections, what Afterbell may do on its own, and your limits.
   "Manage stocks and accounts" opens the details.
@@ -384,7 +384,7 @@ in Kamino's xStocks market.
 
 ```bash
 npm install
-cp .env.example .env
+cp .env.example .env && chmod 600 .env
 npm run dev
 ```
 
@@ -445,7 +445,7 @@ against any non-local RPC, since it signs and sends real transactions.
   local copy with fake money.
 - **Real money is capped.** Whatever limits someone sets, at most `REAL_MONEY_MAX_OPEN_USD` ($250) can be hedged at once
   per user, and nobody can open a real hedge before accepting the risks on the dashboard.
-- Never commit `.env` or any wallet keypair JSON. Both are already gitignored.
+- Never commit `.env` or a wallet key. `.gitignore` covers `.env*`, `wallet*.json`, `*keypair*.json`, `id.json` and `*.key`, and nothing else.
 
 ## Security
 
@@ -482,7 +482,8 @@ escaped, since error text comes from upstream APIs rather than from this app.
 signs a one-time message. What a wallet sends back has to match what it was asked to sign: only fee settings
 and the wallet's own safety checks may differ. The key to a separate wallet is encrypted like broker sign-ins,
 is different for every user, and is held to the limits in `src/wallet/limitedWallet.ts` by Solana itself. A key
-in `.env` works only with `TEST_WALLET=true` and a local copy of Solana. The logger redacts key-shaped values.
+in `.env` works only with `TEST_WALLET=true` and a local copy of Solana. The server's own keys and addresses are taken
+out of every log line.
 
 **Spending.** Per-hedge, daily and total open caps (the last follows the daily cap until you set it), a minimum interval, an LTV ceiling and the `/pause` kill
 switch are enforced in `src/hedge/riskLimits.ts`, not in config — editing `.env` changes the numbers,

@@ -27,3 +27,13 @@ it.each(["https://rpc.example.com", "https://localhost.example.com", "https://12
   await expect((await import("../src/wallet/localCopy.js")).isLocalCopy()).resolves.toBe(false);
   vi.unstubAllGlobals();
 });
+
+it("asks again soon, because something else may take the copy's place", async () => {
+  await against({ "surfnet-version": "1.5.0" });
+  const { isLocalCopy } = await import("../src/wallet/localCopy.js");
+  vi.stubGlobal("fetch", async () => Response.json({ jsonrpc: "2.0", id: 1, result: { "solana-core": "4.1.2" } }));
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5_000 });
+  await expect(isLocalCopy()).resolves.toBe(false);
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});

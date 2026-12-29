@@ -63,7 +63,7 @@ async function run(command: string | undefined, argument: string | undefined): P
   if (command === "restore") {
     if (!argument) throw new Error("Which file? Usage: restore <file>");
     const replaced = restore(argument);
-    return `Restored ${argument}.${replaced ? ` The database it replaced is at ${replaced}.` : ""} Start Afterbell again.`;
+    return `Restored ${argument}.${replaced ? ` The database it replaced is at ${replaced}.` : ""} Everybody has to sign in again, and passwords, two-factor sign-in and disabled accounts are back to that day. Start Afterbell again.`;
   }
   if (command === "restore-next") {
     if (!argument) throw new Error("Which file? Usage: restore-next <file>");

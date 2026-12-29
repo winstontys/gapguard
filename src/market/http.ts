@@ -12,7 +12,7 @@ export function fetchWithTimeout(url: string | URL, init: RequestInit = {}): Pro
 export function shareFor<T>(ms: number, now: () => number = Date.now): (key: string, load: () => Promise<T>) => Promise<T> {
   const answers = new Map<string, { at: number; value: Promise<T> }>();
   return (key, load) => {
-    for (const [k, a] of answers) if (now() - a.at >= ms) answers.delete(k);
+    for (const [k, a] of answers) if (Math.abs(now() - a.at) >= ms) answers.delete(k);
     const known = answers.get(key);
     if (known) return known.value;
     const entry = { at: now(), value: load() };

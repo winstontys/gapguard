@@ -41,7 +41,7 @@ yours if you lose it.
 With Docker installed, and your domain's DNS pointing at the server:
 
 ```bash
-cp .env.example .env    # then fill in the settings above
+cp .env.example .env && chmod 600 .env    # then fill in the settings above
 docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
 ```
 
@@ -115,6 +115,10 @@ gapguard restore /data/backups/gapguard-2026-12-25T03-00-00-000Z.sqlite
 With the setup in `deploy/`, that is `stop gapguard`, then `run --rm gapguard restore <file>`, then `start gapguard`.
 The database it replaces is kept beside it. On a host whose shell only works while the app runs, such as Render, run
 `gapguard restore-next <file>` in that shell and then restart the app. It restores the file once, as it starts.
+
+**A restore also turns back passwords, two-factor sign-in and disabled accounts** to the day of the backup. Everybody is signed out, and open
+invite and reset links stop working. Run `gapguard disable <email>` again for accounts you disabled since, and `gapguard reset-link <email>` for
+anyone who changed their password because somebody else knew it.
 
 Copies from upgrades and restores are deleted after as many days as `BACKUPS_KEPT`, or 14 if that is 0. When someone deletes their account it is
 gone from the app at once, and from the backups as they are replaced.

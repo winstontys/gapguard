@@ -31,7 +31,8 @@ function checkedTarget(value: unknown): PushTarget {
   const { endpoint, keys } = (value ?? {}) as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
   const refused = new AccountError("This browser's notifications can't be used. Try another browser.");
   if (typeof endpoint !== "string" || endpoint.length > 1000 || !URL.canParse(endpoint)) throw refused;
-  const { protocol, hostname, port, origin } = new URL(endpoint);
+  const { protocol, hostname, port, origin, username, password } = new URL(endpoint);
+  if (username || password) throw refused;
   const known = protocol === "https:" && port === "" && PUSH_SERVICES.some((service) => service.test(hostname));
   if (!known && !(config.PUSH_STAND_IN && origin === new URL(config.PUSH_STAND_IN).origin)) throw refused;
   if (typeof keys?.p256dh !== "string" || typeof keys.auth !== "string" || !validKeys({ p256dh: keys.p256dh, auth: keys.auth })) throw refused;
@@ -69,7 +70,7 @@ const testSent = new Map<string, number>();
 export async function sendTest(userId: number, endpoint: unknown): Promise<void> {
   const device = mine(userId, endpoint);
   if (!device) throw new AccountError("Turn notifications on in this browser first.");
-  if ((await send(device, "This is a test\nWarnings about your hedges will look like this.")) !== "sent") {
+  if ((await send(userId, device, "This is a test\nWarnings about your hedges will look like this.")) !== "sent") {
     throw new AccountError("The notification couldn't be sent. Turn notifications off and on again, then retry.");
   }
   testSent.set(device.endpoint, Date.now());
@@ -98,20 +99,41 @@ export function notificationsView(userId: number): { key: string; work: boolean 
   return { key: vapidKeys().publicKey, work: notificationsWork(userId) };
 }
 
-/** Push services that stopped answering. After a few in a row they are left alone for a moment, or waiting for them would hold up everybody's checks. */
-const silent = new Map<string, { inARow: number; at: number }>();
+/**
+ * Push services that didn't answer, and for whom, since one last did. Waiting for them would hold up everybody's checks, so they are
+ * left alone for a moment. Several different users have to be affected, so that nobody can silence the others.
+ */
+const silent = new Map<string, { users: Map<number, number>; at: number }>();
 const SILENT_AFTER = 3;
 const LEAVE_ALONE_MS = 30_000;
 
-/** "failed" is worth trying again. "gone" isn't: the browser turned notifications off. */
-async function send(device: PushTarget, text: string): Promise<"sent" | "failed" | "gone"> {
-  const service = new URL(device.endpoint).hostname;
+function leftAlone(service: string, userId: number): boolean {
   const quiet = silent.get(service);
-  if (quiet && quiet.inARow >= SILENT_AFTER && Date.now() - quiet.at < LEAVE_ALONE_MS) return "failed";
+  if (!quiet || Date.now() - quiet.at >= LEAVE_ALONE_MS) return false;
+  return quiet.users.size >= SILENT_AFTER || (quiet.users.get(userId) ?? 0) >= SILENT_AFTER;
+}
+
+function noAnswer(service: string, userId: number): void {
+  const users = silent.get(service)?.users ?? new Map<number, number>();
+  users.set(userId, (users.get(userId) ?? 0) + 1);
+  silent.set(service, { users, at: Date.now() });
+}
+
+/** True if the network or the service failed, and not something about this one address. */
+function isOutage(err: unknown): boolean {
+  const { name, cause } = (err ?? {}) as { name?: string; cause?: { code?: unknown } };
+  return name === "TimeoutError" || typeof cause?.code === "string";
+}
+
+/** "failed" is worth trying again. "gone" isn't: the browser turned notifications off. */
+async function send(userId: number, device: PushTarget, text: string): Promise<"sent" | "failed" | "gone"> {
+  const service = new URL(device.endpoint).hostname;
+  if (leftAlone(service, userId)) return "failed";
   try {
     const res = await fetchWithTimeout(device.endpoint, {
       method: "POST",
-      redirect: "error",
+      // Never followed. It counts as this address failing, not the service.
+      redirect: "manual",
       headers: {
         Authorization: vapidHeader(device.endpoint, vapidKeys(), appUrl.startsWith("https:") ? appUrl : "https://example.com"),
         "Content-Encoding": "aes128gcm",
@@ -121,7 +143,10 @@ async function send(device: PushTarget, text: string): Promise<"sent" | "failed"
       },
       body: new Uint8Array(encryptFor(device, text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text)),
     }).catch((err: unknown) => {
-      silent.set(service, { inARow: (silent.get(service)?.inARow ?? 0) + 1, at: Date.now() });
+      if (isOutage(err)) {
+        noAnswer(service, userId);
+        health.failed("notifications", err);
+      }
       throw err;
     });
     silent.delete(service);
@@ -130,11 +155,14 @@ async function send(device: PushTarget, text: string): Promise<"sent" | "failed"
       getDb().prepare(`DELETE FROM push_devices WHERE endpoint = ?`).run(device.endpoint);
       return "gone";
     }
-    if (!res.ok) throw new Error(`the browser's notification service answered ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(`the browser's notification service answered ${res.status}`);
+      if (res.status >= 500) health.failed("notifications", err);
+      throw err;
+    }
     health.ok("notifications");
     return "sent";
   } catch (err) {
-    health.failed("notifications", err);
     logger.error({ err, service }, "failed to send a notification");
     return "failed";
   }
@@ -143,6 +171,6 @@ async function send(device: PushTarget, text: string): Promise<"sent" | "failed"
 /** Shows a message in every browser where the user turned notifications on. False if none got it and trying again may help. */
 export async function notifyDevices(userId: number, text: string): Promise<boolean> {
   const devices = getDb().prepare(`SELECT endpoint, p256dh, auth FROM push_devices WHERE user_id = ?`).all(userId) as PushTarget[];
-  const results = await Promise.all(devices.map((device) => send(device, text)));
+  const results = await Promise.all(devices.map((device) => send(userId, device, text)));
   return results.includes("sent") || !results.includes("failed");
 }
