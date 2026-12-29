@@ -45,9 +45,20 @@ for (const [target, type] of [[document, "pointerup"], [document, "pointercancel
   if (drawAfterPress) { drawAfterPress = false; render(); }
 }), true);
 
+/** The browser's own words for a lost connection, such as "Failed to fetch", don't say what it means here. */
+async function request(path, options) {
+  try { return await fetch(path, options); } catch (err) {
+    if (!(err instanceof TypeError)) throw err;
+    throw Object.assign(new Error(
+      ["/api/hedge", "/api/unwind", "/api/proposals/approve"].includes(path) ? "The connection dropped, so it isn't clear yet whether this went through. Don't press it again. Check Open hedges once you're back online."
+        : path === "/api/pause" && options.body?.includes("true") ? "Hedging was NOT stopped, because Afterbell can't be reached. Try again."
+        : "Can't reach Afterbell. Check your internet connection and try again."), { away: true });
+  }
+}
+
 async function api(path, body) {
   // X-Gap-Guard forces a CORS preflight, so another site in this browser can't POST here.
-  const res = await fetch(path, body
+  const res = await request(path, body
     ? { method: "POST", headers: { "Content-Type": "application/json", "X-Gap-Guard": "1" }, body: JSON.stringify(body) }
     // Longer than the server waits for a price, so one stuck request can't freeze the page for good.
     : { signal: AbortSignal.timeout(25_000) });
@@ -60,24 +71,41 @@ async function api(path, body) {
 }
 
 let toastTimer;
-function say(text, ok = true) {
-  $("toast").textContent = text;
+/** `stay` keeps it up until the next message, for something that is still going on. */
+function say(text, ok = true, stay = false) {
+  // Screen readers only hear what is inside the topmost open dialog.
+  const top = [...document.querySelectorAll("dialog:modal")].at(-1) ?? document.body;
+  if ($("toast").parentElement !== top) top.append($("toast"));
+  $("toast").textContent = text.charAt(0).toUpperCase() + text.slice(1);
   $("toast").className = ok ? "" : "bad";
   // Shown again each time, so it sits above a drawer or dialog that opened since.
   if ($("toast").matches(":popover-open")) $("toast").hidePopover();
   $("toast").showPopover();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $("toast").hidePopover(); }, ok ? 6000 : 12000);
+  if (!stay) toastTimer = setTimeout(hideToast, ok ? 6000 : 12000);
+  working = stay;
 }
+let working = false;
+function hideToast() {
+  if ($("toast").matches(":popover-open")) $("toast").hidePopover();
+  working = false;
+}
+// Emptying or closing a dialog must not take the message with it.
+document.addEventListener("close", (e) => {
+  if (!e.target.contains($("toast"))) return;
+  const showing = $("toast").matches(":popover-open");
+  document.body.append($("toast"));
+  if (showing) $("toast").showPopover();
+}, true);
 
 /** Set while Close them works through the open hedges. */
 let closing = null;
 
 async function act(fn) {
-  if (busy) return;
+  if (busy) return say("Still working on the last thing you asked for. Wait for it to finish, then press again.", false);
   busy = true;
   document.body.setAttribute("aria-busy", "true");
-  try { await fn(); } catch (err) { say(err.message, false); } finally { busy = false; document.body.removeAttribute("aria-busy"); }
+  try { await fn(); } catch (err) { say(err.message, false); } finally { busy = false; document.body.removeAttribute("aria-busy"); if (working) hideToast(); }
 }
 
 /* ---------- rendering ---------- */
@@ -172,6 +200,18 @@ function renderCore(s, stocks, total) {
   put($("ask"), proposals.map((p) => askCard(p, s)).join(""));
 }
 
+/** The button that comes before the first real hedge, or null once nothing is missing. */
+function setupButton(s) {
+  if (practice() || !s.ready) return null;
+  if (!s.ready.wallet) return `<button class="decide" data-drawer="wallet">Set up my wallet</button>`;
+  if (!s.ready.risks) return `<button class="decide" data-risks>Read the risks first</button>`;
+  if (!s.ready.notifications) return `<button class="decide" data-notify>Turn on notifications first</button>`;
+  return null;
+}
+
+/** What a real hedge ties up, because it is far more than its own size. */
+const lockedUp = (s, amount) => practice() ? "" : `<p class="small">This locks up about ${usd(amount * 4, 0)} to ${usd(amount * 6, 0)} of your USDC as security until you close it.${s.wallet ? ` Your wallet has ${usd(s.wallet.usdc)}.` : ""}</p>`;
+
 /** What a hedge is worth if the stock keeps falling or bounces, before fees. */
 function outcomes(ticker, amount) {
   const swing = amount * 0.05;
@@ -202,16 +242,17 @@ function askCard(p, s) {
     <h2>Hedge ${usd(p.usdAmount)} of ${esc(p.ticker)}${later ? " tonight" : ""}?</h2>
     <p>${p.reason ? esc(p.reason) : `${esc(p.ticker)} is ${p.gapPct < 0 ? "down" : "up"} ${Math.abs(p.gapPct).toFixed(1)}% since the close. This covers ${coverage(p.usdAmount, p.exposure)} of your ${esc(p.ticker)}.`}</p>
     ${outcomes(p.ticker, p.usdAmount)}
+    ${lockedUp(s, p.usdAmount)}
     <p class="small soft">${s.walletMode === "approve" ? `Your wallet asks you to approve it now, and again to close it when the market reopens, ${esc(dayTime(p.reopensAt))}. It stays open until you do.` : `Your yes covers both ends: the hedge opens ${later ? `just before the close, ${esc(dayTime(p.opensAt))},` : "now"} and closes by itself when the market reopens, ${esc(dayTime(p.reopensAt))}.`} It costs about ${usd(p.costUsd)}. It's insurance against a bad opening, so expect to lose a little on most nights.</p>
     ${p.blockedReason ? `<p class="blocked small">${esc(p.blockedReason)}</p>` : ""}
     <div class="choices">
-      <button class="decide" data-approve="${esc(p.id)}"${s.limits.paused ? " disabled" : ""}>${practice() ? "Approve practice hedge" : "Approve with real money"}</button>
-      <button class="quiet" data-decline="${esc(p.id)}">Not now</button>
+      ${setupButton(s) ?? `<button class="decide" data-approve="${esc(p.id)}"${s.limits.paused ? " disabled" : ""}>${practice() ? "Approve practice hedge" : "Approve with real money"}</button>`}
+      <button class="quiet" data-decline="${esc(p.id)}">Not tonight</button>
     </div>
   </article>`;
 }
 
-const STATUS = { watching: "Watching", proposed: "Waiting for your answer", planned: "Hedges at the close", protected: "Hedged", unavailable: "Watch only" };
+const STATUS = { unhedged: "Borrowed but NOT hedged", watching: "Watching", proposed: "Waiting for your answer", planned: "Hedges at the close", protected: "Hedged", unavailable: "Watch only" };
 
 const resultsTonight = (risk) => risk.risky && (risk.results?.state === "tonight" || risk.results?.state === "likely");
 
@@ -234,7 +275,7 @@ function renderStocks(s, stocks) {
     const label = (status === "protected" && g.protection.note) || (status === "watching" && risk ? "" : STATUS[status]);
     const canHedge = !g.error && status !== "unavailable" && status !== "proposed" && status !== "planned" && !s.limits.paused;
     return `<li class="stock" data-row="${esc(g.ticker)}">
-      <div><b>${esc(g.ticker)}</b>${label ? `<div class="small ${status === "protected" ? "gain" : "soft"}">${esc(label)}</div>` : ""}
+      <div><b>${esc(g.ticker)}</b>${label ? `<div class="small ${status === "protected" ? "gain" : status === "unhedged" ? "loss" : "soft"}">${esc(label)}</div>` : ""}
         <div class="soft small">${shares(g.shares)}${known(g.livePrice) ? ` at ${usd(g.livePrice)}` : g.exposure ? `, ${usd(g.exposure, 0)}` : ""}</div>
         ${risk && nightLine(risk, asked) ? `<div class="soft small">${nightLine(risk, asked)}</div>` : ""}</div>
       <div class="right">${known(g.change) ? `<span class="${tone(g.change)}">${signed(g.change)}</span><div class="soft small">${pct(g.movePct)}${s.market.isOpen ? " today" : ""}</div>` : `<span class="soft">${known(g.livePrice) ? "No change yet" : "No price"}</span>`}</div>
@@ -255,13 +296,15 @@ function hedgeDetail(p, stocks) {
 
 function renderOpenHedges(s, stocks) {
   const sh = s.shorts;
-  $("hedgesSection").hidden = !sh.error && sh.positions.length === 0;
-  let html = sh.error ? `<p class="loss">Your open hedges couldn't be loaded: ${esc(sh.error)}</p>` : "";
+  $("hedgesSection").hidden = !sh.error && sh.positions.length === 0 && !sh.securityUsd;
+  let html = sh.error ? `<p class="loss">Your open hedges can't be read right now, so some may still be open. This page keeps trying.</p>` : "";
   html += `<ul class="list">${sh.positions.map((p) => `<li class="plain" style="align-items:start">
-    <div><b>${esc(stockName(p.ticker))}</b><div class="soft small">${p.usd === null ? "No price" : `${usd(p.usd)} hedged`}${practice() ? ", practice" : ""}</div>${hedgeDetail(p, stocks)}</div>
+    <div><b>${esc(stockName(p.ticker))}</b><div class="soft small">${p.stuck ? `<span class="loss">${usd(p.usd)} borrowed but NOT hedged. The sale didn't go through, so this only costs you interest. Close it to repay the loan.</span>` : `${p.usd === null ? "No price" : `${usd(p.usd)} hedged`}${practice() ? ", practice" : ""}`}</div>${p.stuck ? "" : hedgeDetail(p, stocks)}</div>
     <div class="right">${known(p.pnlUsd) ? `<span class="${tone(p.pnlUsd)}">${signed(p.pnlUsd)}</span><div class="soft small">so far</div>` : ""}</div>
     <div class="right act"><button data-unwind="${esc(p.ticker)}">Close hedge</button></div>
   </li>`).join("")}</ul>`;
+  if (sh.securityUsd) html += `<p>${usd(sh.securityUsd)} of your USDC security is still at Kamino, with no hedge behind it. It is yours to take back.</p>
+    <div class="choices"><button data-security="${esc(sh.securityTicker)}">Take back security</button></div>`;
   if (sh.kind === "live" && sh.positions.length && sh.liquidationLtv) {
     if (sh.risk && sh.risk.level !== "ok") {
       html += `<p class="loss" style="margin-top:16px"><b>${sh.risk.level === "urgent" ? "Act now: your" : "Your"} collateral is close to being sold.</b> ${sh.risk.bufferPct > 0 ? `A further ${sh.risk.bufferPct.toFixed(1)}% rise in the stock would do it.` : "The loan is past the lender's limit."} Closing the hedge repays the loan.</p>`;
@@ -346,7 +389,7 @@ function renderAccounts(s) {
 const isLater = (a, b) => new Date(a).toDateString() !== new Date(b).toDateString();
 const OPENED_BY = { auto: "Afterbell opened it", approved: "You approved it" };
 const openedBy = (t) => OPENED_BY[t.openedBy] ?? "You opened it";
-const closedBy = (t) => t.closedBy === "auto:reopen" ? "Afterbell closed it at the open" : "You closed it";
+const closedBy = (t) => t.closedBy === "elsewhere" ? "it ended outside Afterbell, at Kamino" : t.closedBy === "auto:reopen" ? "Afterbell closed it at the open" : "You closed it";
 const whoRan = (t) => !t.closedTs ? openedBy(t) : t.openedBy === "auto" && t.closedBy === "auto:reopen" ? "Afterbell opened and closed it" : `${openedBy(t)}, ${closedBy(t).replace(/^You/, "you")}`;
 const tx = (sig, text) => sig ? ` <a href="https://solscan.io/tx/${encodeURIComponent(sig)}" target="_blank" rel="noreferrer">${text}</a>` : "";
 
@@ -377,30 +420,47 @@ function renderGuard(s, stocks) {
   const canHedge = stocks.filter((g) => known(g.gapPct) && g.protection?.status !== "unavailable");
   const risky = canHedge.filter((g) => g.protection?.risk?.risky), unsure = canHedge.filter((g) => g.protection?.risk?.results);
   let now, why = "", stage = -1;
+  const setup = setupButton(s), said = canHedge.filter((g) => g.protection?.declined).map((g) => g.ticker);
+  const open = risky.filter((g) => !g.protection?.declined);
+  put($("guardSetup"), setup && !asking.length && !holding.length ? setup : "");
   if (s.limits.paused) now = "Stopped. It won't open or close anything by itself.";
+  else if (setup && !asking.length && !holding.length && !s.shorts.error) {
+    now = "Not ready to hedge yet";
+    why = !s.ready.wallet ? "Afterbell can show you price moves, but it can't check tonight's risk or suggest a hedge until you confirm a wallet."
+      : !s.ready.risks ? "Read and accept the risks of using real money. Then Afterbell can suggest hedges."
+      : "Turn on notifications, so a warning about an open hedge can reach you.";
+  }
   else if (asking.length) {
     now = `Waiting for your answer on ${names(asking.map((p) => p.ticker))}`; stage = 1;
   } else if (proposals.length) {
     now = `Will hedge ${names(proposals.map((p) => p.ticker))} at the close`; stage = 2;
   } else if (s.shorts.error) {
     now = "Can't read your open hedges right now"; why = "It tries again every 10 seconds.";
+  } else if (holding.some((p) => p.stuck)) {
+    now = `You are NOT hedged on ${names(holding.filter((p) => p.stuck).map((p) => stockName(p.ticker)))}`;
+    why = "The stock was borrowed, but the sale after it didn't go through. Close it below to repay the loan, then hedge again if you still want to.";
   } else if (holding.length) {
     const openTrades = holding.map((p) => ledger?.trades.filter((t) => t.status === "open" && t.xstockTicker.toUpperCase() === p.ticker.toUpperCase()) ?? []);
     const unknown = openTrades.some((list) => list.length === 0), byHand = openTrades.flat().some((t) => t.openedBy !== "auto" && t.openedBy !== "approved");
     now = `Holding ${holding.length === 1 ? "a hedge" : "hedges"} on ${names(holding.map((p) => stockName(p.ticker)))}`; stage = 2;
     why = unknown ? "Couldn't check who opened " + (holding.length === 1 ? "it" : "them") + ". A hedge you opened yourself stays open until you close it."
-      : s.walletMode === "approve" ? "It stays open until you approve closing it in your wallet. Keep this page open around the market's opening so your wallet can ask."
+      : s.walletMode === "approve" ? "It stays open until you approve closing it in your wallet. Come back with your wallet when the market opens, and Afterbell asks you here."
       : byHand ? "Hedges you opened yourself stay open until you close them. Ones it opened close when the market reopens." : `${holding.length === 1 ? "The hedge closes by itself" : "The hedges close by themselves"} when the market reopens, ${next}.`;
   } else if (s.market.isOpen) {
     now = "Checking tonight's risk"; stage = 0;
     why = mode === "off" ? "You chose Only watch, so it won't suggest a hedge."
       : s.permission.nights === "every" ? `It ${auto ? "hedges at" : "asks before"} the close, ${next}.`
-      : risky.length ? `${names(risky.map((g) => g.ticker))} ${risky.length === 1 ? "looks" : "look"} riskier than usual tonight. It ${auto ? "hedges at" : "asks before"} the close, ${next}.`
+      : open.length ? `${names(open.map((g) => g.ticker))} ${open.length === 1 ? "looks" : "look"} riskier than usual tonight. It ${auto ? "hedges at" : "asks before"} the close, ${next}.`
+      : said.length ? `You said no to ${names(said)} tonight. You can still open a hedge yourself.`
       : `${unsure.length ? `Past prices look calm, but ${names(unsure.map((g) => g.ticker))} may have results it can't confirm.` : "Nothing looks riskier than usual so far."} It decides before the close, ${next}.`;
   } else {
     now = `Watching ${stocks.length} ${stocks.length === 1 ? "stock" : "stocks"}`; stage = 0;
     why = mode === "off" ? "You chose Only watch, so it won't suggest a hedge."
       : canHedge.length ? `It alerts you after a ${Number(s.limits.gapAlertThresholdPct)}% move. It decides on hedges before each close, not after a fall, because waiting for one didn't help in tests.` : "None of these stocks can be hedged, so it only shows you how they move.";
+  }
+  if (s.walletMode === "approve" && !setup && s.market.isOpen && mode !== "off" && !holding.length && !asking.length && s.permission.asksFrom) {
+    const time = (ts) => new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    why += ` Be here with your wallet between ${time(s.permission.asksFrom)} and ${time(s.permission.asksUntil)} your time. A suggested hedge can only be approved then.`;
   }
   $("guardNow").textContent = now;
   $("guardWhy").textContent = why;
@@ -424,8 +484,8 @@ function renderSetup(s, empty) {
   $("setup").hidden = !empty;
   $("deck").classList.toggle("fresh", empty);
   if (!empty) return;
-  $("setupWallet").textContent = practice() ? "Optional. It shows your wallet balance here. Practice hedges don't use it." : "This is what pays for your hedges. Connect it, then confirm it is yours.";
-  const wallet = $("walletSlot").querySelector("button"), linked = Boolean(wallet?.ariaLabel);
+  $("setupWallet").textContent = practice() ? "Optional. It shows your wallet balance here. Practice hedges don't use it." : "This is what pays for your hedges. Connect it, then confirm it is yours. It needs USDC, about 4 to 6 times the size of a hedge, and a little SOL, both on the Solana network.";
+  const wallet = $("walletSlot").querySelector("button"), linked = practice() ? Boolean(wallet?.ariaLabel) : Boolean(s.ready?.wallet);
   $("setupWalletGo").hidden = !wallet || linked;
   $("setupWalletGo").closest("li").classList.toggle("done", linked);
   $("setupMode").textContent = `${MODE_TEXT[s.permission?.mode] ?? MODE_TEXT.off} You can change it at any time under What Afterbell may do.`;
@@ -556,14 +616,14 @@ async function refresh() {
     if (mine !== refreshes) return;
     $("offline").hidden = false;
     // The browser's own words for this, such as "Failed to fetch", help nobody.
-    const away = err instanceof TypeError || err.name === "TimeoutError";
+    const away = err.away || err.name === "TimeoutError";
     if (!updatedAt) {
       put($("money").firstElementChild, "Not connected");
       put($("headline"), "Your stocks couldn't be loaded");
     }
     $("offlineText").textContent = updatedAt
-      ? `Can't reach Afterbell, so these numbers are from ${updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Check that it's still running.`
-      : `${away ? "Can't reach Afterbell. Check that it's still running." : err.message} This page tries again every 10 seconds.`;
+      ? `Can't reach Afterbell, so these numbers are from ${updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Check your internet connection.`
+      : `${away ? "Can't reach Afterbell. Check your internet connection." : err.message} This page tries again every 10 seconds.`;
   } finally {
     if (mine === refreshes) answered = mine;
   }
@@ -579,6 +639,7 @@ function openDrawer(part) {
   // Keeps a message that is already showing above the drawer.
   if ($("toast").matches(":popover-open")) { $("toast").hidePopover(); $("toast").showPopover(); }
   if (part === "manual") $("addTicker").focus();
+  if (part === "wallet") $("walletSlot").scrollIntoView({ block: "center" });
 }
 $("drawerClose").onclick = () => drawer.close();
 drawer.addEventListener("click", (e) => { if (e.target === drawer) drawer.close(); });
@@ -599,13 +660,21 @@ function ask(html, onYes, onNo) {
   dialog.showModal();
 }
 const buttons = (yes, no = "Cancel") => `<div class="choices"><button class="main" value="yes">${yes}</button><button class="quiet" value="" formnovalidate>${no}</button></div>`;
-const done = (out, verb) => `${verb} a ${usd(out.usdAmount)} ${out.live ? "" : "practice "}hedge on ${stockName(out.ticker)} at ${usd(out.priceUsd)}.${out.rest ? ` ${out.rest}.` : ""}`;
+const done = (out, verb) => `${verb} a ${usd(out.usdAmount)} ${out.live ? "" : "practice "}hedge on ${stockName(out.ticker)} at ${usd(out.priceUsd)}.${[out.rest, out.securityLeft].map((more) => (more ? ` ${more}.` : "")).join("")}`;
+
+/** Opens what is still missing before a real hedge. */
+function firstStep(s) {
+  if (!s.ready.wallet) return openDrawer("wallet");
+  if (!s.ready.risks) return window.gapguard.readRisks();
+  return window.gapguard.turnOnNotifications();
+}
 
 function hedgeDialog(ticker) {
   const s = state, held = groupStocks(s.holdings).find((g) => g.ticker === ticker);
   const today = s.limits.maxDailyUsd - s.limits.hedged24h, open = s.limits.maxOpenUsd - s.shorts.positions.reduce((sum, p) => sum + (p.usd ?? 0), 0);
   // Rounded down, because an amount a fraction of a cent over the limit is refused.
   const room = Math.floor(Math.max(0, Math.min(s.limits.maxUsdPerHedge, today, open)) * 100) / 100;
+  if (setupButton(s)) return say(!s.ready.wallet ? "Confirm your wallet first. It pays for the hedge." : !s.ready.risks ? "Read and accept the risks first." : "Turn on notifications first, so a warning can reach you.", false) ?? firstStep(s);
   if (room <= 0 && open < today) return say("You've reached your limit on open hedges. Close one first, or raise the limit.", false);
   if (room <= 0) return say("You've reached your daily limit, so no new hedge can open yet.", false);
   const most = Math.floor(Math.min(room, held?.exposure || room) * 100) / 100;
@@ -614,10 +683,11 @@ function hedgeDialog(ticker) {
     <label>Amount to hedge ($)<input id="amount" type="number" min="0.01" max="${room}" step="any" value="${most}" required /></label>
     <div class="presets">${[0.25, 0.5, 1].map((f) => `<button type="button" data-amount="${(most * f).toFixed(2)}">${usd(most * f)}</button>`).join("")}</div>
     <div id="preview"></div>
-    <p class="small soft">You close this hedge yourself. Fees are extra.</p>
+    ${practice() ? "" : `<p class="small">A hedge locks up about 4 to 6 times its size in USDC as security until you close it.${s.wallet ? ` Your wallet has ${usd(s.wallet.usdc)}.` : ""}</p>`}
+    <p class="small soft">You close this hedge yourself.${practice() ? "" : " Afterbell reminds you when the market reopens."} Fees are extra.</p>
     ${buttons(practice() ? "Open practice hedge" : "Open with real money")}`, async () => {
     const amount = Number($("amount").value);
-    say(`Opening the ${ticker} hedge…`);
+    say(`Opening the ${ticker} hedge…${practice() ? "" : " Your wallet will ask you."}`, true, true);
     say(done(await api("/api/hedge", { ticker, amount }), "Opened"));
     await refresh();
   });
@@ -636,7 +706,7 @@ document.addEventListener("click", (e) => {
   if ((v = hit("approve")) !== undefined) {
     const p = state.proposals.find((x) => String(x.id) === v);
     return act(async () => {
-      say(p?.side === "unwind" ? `Closing the ${p.ticker} hedge…` : `Setting up the ${p?.ticker ?? ""} hedge…`);
+      say(p?.side === "unwind" ? `Closing the ${p.ticker} hedge…` : `Setting up the ${p?.ticker ?? ""} hedge…`, true, true);
       try {
         const out = await api("/api/proposals/approve", { id: p?.id ?? v });
         say(out.scheduled ? `Agreed. The ${out.ticker} hedge opens just before the close.` : done(out, p?.side === "unwind" ? "Closed" : "Opened"));
@@ -645,12 +715,19 @@ document.addEventListener("click", (e) => {
   }
   if ((v = hit("decline")) !== undefined) {
     const p = state.proposals.find((x) => String(x.id) === v);
-    return act(async () => { await api("/api/proposals/decline", { id: p?.id ?? v }); say(`No ${p?.ticker ?? ""} hedge was opened.`); await refresh(); });
+    return act(async () => { await api("/api/proposals/decline", { id: p?.id ?? v }); say(`No ${p?.ticker ?? ""} hedge tonight. You can still open one yourself.`); await refresh(); });
   }
+  if (hit("risks") !== undefined || hit("notify") !== undefined) return firstStep(state);
+  if ((v = hit("security")) !== undefined) return act(async () => {
+    say("Taking your security back…", true, true);
+    await api("/api/unwind", { ticker: v, amount: "all" });
+    say("Your USDC security is back in your wallet.");
+    await refresh();
+  });
   if ((v = hit("unwind")) !== undefined) {
     return ask(`<h2 id="dialogTitle">Close the ${esc(stockName(v))} hedge?</h2><p>This locks in its result so far. After that, a further fall is no longer offset.</p>
       ${buttons(practice() ? "Close practice hedge" : "Close with real money", "Keep it open")}`, async () => {
-      say(`Closing the ${stockName(v)} hedge…`);
+      say(`Closing the ${stockName(v)} hedge…`, true, true);
       say(done(await api("/api/unwind", { ticker: v, amount: "all" }), "Closed"));
       await refresh();
     });
@@ -678,6 +755,7 @@ document.addEventListener("click", (e) => {
 });
 
 function connectBroker(broker, connectionId) {
+  if (busy) return act(() => {});
   // Opened before the request, because browsers block pop-ups that aren't a direct result of a click.
   const tab = window.open("about:blank", "_blank");
   return act(async () => {
@@ -788,7 +866,7 @@ let resizeTimer;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => state && render(), 120); });
 
 // What /wallet.js and /account.js build on. The first fills #walletSlot and #walletPanel.
-window.gapguard = { api, say, ask, esc };
+window.gapguard = { api, say, ask, esc, refresh };
 
 document.body.classList.add("boot");
 setTimeout(() => document.body.classList.remove("boot"), 2200);

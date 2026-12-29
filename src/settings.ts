@@ -5,7 +5,7 @@ import { getSettingsOverrides, setSettingOverride } from "./portfolio/db.js";
 
 /**
  * Tunable operating parameters, distinct from config.ts (secrets/env plumbing).
- * Adjustable at runtime via Telegram /limits commands; persisted overrides
+ * Adjustable on the dashboard; persisted overrides
  * live in portfolio/db.ts and are merged over these defaults.
  */
 export const settingsSchema = z.object({

@@ -1,5 +1,5 @@
 import { hedgePnlAt } from "../market/reconcileMath.js";
-import { listHalfFinishedHedges, listHedgedTickers, listHedgeFillsBetween } from "../portfolio/db.js";
+import { leftoverStock, listHalfFinishedHedges, listHedgedTickers, listHedgeFillsBetween } from "../portfolio/db.js";
 import { PublicKey } from "@solana/web3.js";
 import { getRawTokenBalance } from "../wallet/balances.js";
 import { resolveTicker } from "../xstocks/resolver.js";
@@ -35,23 +35,35 @@ export function simulatedOpenSince(): number | null {
   return oldest;
 }
 
+export interface StuckLoan {
+  xstockTicker: string;
+  usd: number;
+}
+
 /**
- * Refuses a new live hedge while an earlier one is stuck halfway: the xStock is borrowed, but still in
- * the wallet instead of sold or repaid. That loan costs interest and hedges nothing, so it comes first.
+ * Live hedges that stopped halfway: the xStock is borrowed, but still in the wallet instead of sold or repaid.
+ * That loan costs interest and hedges nothing.
  */
-export async function assertNothingHalfFinished(): Promise<void> {
+export async function listStuckLoans(): Promise<StuckLoan[]> {
+  const stuck = new Map<string, number>();
   for (const { xstockTicker, priceUsd } of listHalfFinishedHedges()) {
     const xstock = resolveTicker(xstockTicker);
-    if (!xstock) continue;
-    let stuck = false;
+    if (!xstock || stuck.has(xstockTicker) || !leftoverStock(xstockTicker)) continue;
     for (const { address, account } of await readHedgeAccounts([xstock.mint])) {
-      if ((account.debts.get(xstock.mint) ?? 0) * priceUsd < DUST_USD) continue;
+      const owed = (account.debts.get(xstock.mint) ?? 0) * priceUsd;
+      if (owed < DUST_USD) continue;
       const held = Number(await getRawTokenBalance(new PublicKey(address), xstock.mint)) / 10 ** xstock.decimals;
-      if (held * priceUsd >= DUST_USD) stuck = true;
+      if (held * priceUsd >= DUST_USD) stuck.set(xstockTicker, (stuck.get(xstockTicker) ?? 0) + Math.min(owed, held * priceUsd));
     }
-    if (!stuck) continue;
-    throw new RiskLimitError(
-      `an earlier ${xstockTicker} hedge stopped halfway, so borrowed ${xstockTicker} is still in the wallet. Close that hedge first, which repays the loan`
-    );
   }
+  return [...stuck].map(([xstockTicker, usd]) => ({ xstockTicker, usd }));
+}
+
+/** Refuses a new live hedge while an earlier one is stuck halfway, because that one comes first. */
+export async function assertNothingHalfFinished(): Promise<void> {
+  const [first] = await listStuckLoans();
+  if (!first) return;
+  throw new RiskLimitError(
+    `an earlier ${first.xstockTicker} hedge stopped halfway, so borrowed ${first.xstockTicker} is still in the wallet. Close that hedge first, which repays the loan`
+  );
 }

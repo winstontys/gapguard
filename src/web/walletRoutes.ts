@@ -3,6 +3,8 @@ import { getKaminoAccount, getShortContext } from "../hedge/kamino.js";
 import { toRawCeil } from "../hedge/shortMath.js";
 import { assertCanPayFrom, betweenHedges, hasOpenLoan, hedgeWalletMode } from "../hedge/wallets.js";
 import { RiskLimitError } from "../hedge/riskLimits.js";
+import { currentUserId } from "../users/context.js";
+import { notificationsWork } from "../notify/devices.js";
 import { USDC_MINT } from "../hedge/jupiter.js";
 import { logger } from "../logger.js";
 import { listHoldings } from "../portfolio/db.js";
@@ -114,6 +116,7 @@ async function overview(): Promise<unknown> {
     mode,
     verified: verifiedWallet(),
     risksAgreed: agreedToRisks(),
+    notified: notificationsWork(currentUserId()),
     mostOpenUsd: config.REAL_MONEY_MAX_OPEN_USD,
     separateAvailable: await isLocalCopy(),
     refillHours: wallets.some((w) => w.status === "active") ? await refillHours() : undefined,
@@ -150,7 +153,7 @@ export async function handleWalletRoute(route: string, body: Body): Promise<unkn
 
     case "POST /api/wallet/risks/agree":
       if (body.agreed !== true) throw new RiskLimitError("tick the box to say that you accept the risks");
-      agreeToRisks();
+      agreeToRisks(body.version);
       return { agreed: true };
 
     case "POST /api/wallet/approval":

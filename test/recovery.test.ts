@@ -55,7 +55,7 @@ async function send(op: Op, apply: () => void, onSigned?: OnSigned): Promise<str
   return signature;
 }
 
-vi.mock("../src/wallet/connection.js", () => ({ getConnection: () => ({}) }));
+vi.mock("../src/wallet/connection.js", () => ({ getConnection: () => ({ getBalance: async () => 1e9, getBlockHeight: async () => 0 }) }));
 vi.mock("../src/wallet/keypair.js", () => ({ loadKeypair: () => ({ publicKey: { toBase58: () => chain.owner } }) }));
 vi.mock("../src/wallet/balances.js", () => ({
   getRawTokenBalance: async (_: unknown, mint: string) => (mint === USDC ? chain.usdc : chain.xstock),
@@ -71,6 +71,7 @@ vi.mock("../src/market/priceFeed.js", () => ({
 }));
 vi.mock("../src/hedge/jupiter.js", () => ({
   USDC_MINT: USDC,
+  accountsToOpen: async () => 0,
   precheckSwap: async () => {},
   getQuote: async (input: string, _: string, amount: bigint) => {
     const out = input === USDC ? (amount * 100n) / BigInt(PRICE) : (amount * BigInt(PRICE)) / 100n;

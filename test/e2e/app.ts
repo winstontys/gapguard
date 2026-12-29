@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { OWNER_CHAT, StandIn } from "./standIn.js";
+import { StandIn } from "./standIn.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -100,7 +100,10 @@ export class App {
       if (this.exitCode !== null) throw new Error(`the app stopped with code ${this.exitCode}:\n${this.logs.slice(-3000)}`);
       return this.raw("/api/state").then((res) => res.ok || res.status === 401, () => false);
     });
+    if (this.env.PUSH_STAND_IN && !this.env.REQUIRE_SIGN_IN) await this.post("/api/notifications/on", { subscription: this.subscription() });
   }
+
+  subscription = () => this.world.browser.subscription(`${this.world.url}/push/browser`);
 
   /** As a crash or a power cut would: no chance to tidy up. */
   async kill(): Promise<void> {
@@ -160,9 +163,6 @@ export class App {
   }
 }
 
-export const telegramEnv = (world: StandIn) => ({
-  TELEGRAM_BOT_TOKEN: world.telegramToken,
-  TELEGRAM_OWNER_CHAT_ID: String(OWNER_CHAT),
-  TELEGRAM_API_ROOT: world.url,
-});
+/** With notifications on in one browser, from the first start. */
+export const pushEnv = (world: StandIn) => ({ PUSH_STAND_IN: world.url });
 export const snapTradeEnv = { SNAPTRADE_CLIENT_ID: "stand-in", SNAPTRADE_CONSUMER_KEY: "stand-in" };

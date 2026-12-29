@@ -4,6 +4,7 @@ import { appUrl } from "../config.js";
 import { logger } from "../logger.js";
 import { getDb } from "../portfolio/db.js";
 import { currentUserId } from "../users/context.js";
+import { getUser } from "../users/users.js";
 import { isSignedBy } from "./signature.js";
 import { parseAddress, WalletAddressError } from "./userWallet.js";
 
@@ -28,6 +29,14 @@ export interface VerifiedWallet {
   walletName: string;
 }
 
+/** So that nobody can be talked into signing for somebody else's account. Partly hidden, because it may be shown on a shared screen. */
+function accountLine(): string[] {
+  const email = getUser(currentUserId())?.email;
+  if (!email) return [];
+  const [name = "", host = ""] = email.split("@");
+  return [`Links it to the Afterbell account: ${name.slice(0, 2)}…@${host}`, "If that isn't your account, don't sign."];
+}
+
 /** The message to sign. Asking again replaces the one before. */
 export function startOwnershipProof(address: unknown, now = Date.now()): { message: string } {
   const owner = parseAddress(address);
@@ -39,6 +48,7 @@ export function startOwnershipProof(address: unknown, now = Date.now()): { messa
     "",
     `Wallet: ${owner.toBase58()}`,
     `Site: ${appUrl}`,
+    ...accountLine(),
     `Code: ${randomBytes(16).toString("hex")}`,
     `Valid until: ${new Date(expiresTs).toISOString()}`,
   ].join("\n");
@@ -59,6 +69,8 @@ export function finishOwnershipProof(signature: unknown, walletName: unknown, no
   if (!isSignedBy(challenge.owner, Buffer.from(challenge.message, "utf-8"), bytes)) {
     throw new WalletAddressError("The signature doesn't match this wallet, so it wasn't confirmed.");
   }
+  const taken = getDb().prepare(`SELECT 1 FROM user_wallets WHERE address = ? AND user_id != ?`).get(challenge.owner.toBase58(), userId);
+  if (taken) throw new WalletAddressError("This wallet already pays for hedges on another Afterbell account. Remove it there first, or use another wallet.");
   const wallet = { address: challenge.owner.toBase58(), walletName: WALLET_NAMES.find((n) => n === walletName) ?? "Wallet" };
   getDb()
     .prepare(

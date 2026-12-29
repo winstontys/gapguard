@@ -52,7 +52,7 @@ Then walk the dashboard top to bottom, slowly, one section per sentence:
 
 Hover or click so the cursor leads the eye. Then:
 
-> Past my threshold, it alerts me — dashboard or Telegram, Telegram's optional.
+> Past my threshold, it alerts me, on the dashboard and as a browser notification.
 
 **If you can only show one thing, show the gap column moving while the market is closed.** That
 image is the whole pitch.

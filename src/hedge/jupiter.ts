@@ -148,7 +148,7 @@ export async function precheckSwap(connection: Connection, wallet: HedgeWallet, 
 const SMART_WALLET_UNITS = 60_000;
 
 /**
- * Builds and checks a swap for this wallet, ready to sign. With `checkLater`, the test run happens right
+ * Builds and checks a swap for this wallet, ready to sign. With `checkLater`, the test run happens only right
  * before sending: for a swap that only works once an earlier transaction has landed.
  */
 export async function prepareSwap(wallet: HedgeWallet, quote: JupiterQuote, text: string, checkLater = false): Promise<BuiltTx> {
@@ -168,9 +168,9 @@ export async function prepareSwap(wallet: HedgeWallet, quote: JupiterQuote, text
   }
   const check = async (checked: VersionedTransaction) =>
     checkSwapEffects(connection, checked, await loadAccountKeys(connection, checked), wallet.owner, quote, wallet.feePayer);
-  if (checkLater) return { ...built, check };
-  await check(built.tx);
-  return built;
+  // Again right before sending, because minutes can pass while someone reads it in their wallet.
+  if (!checkLater) await check(built.tx);
+  return { ...built, check };
 }
 
 /** Builds, checks, signs, sends and confirms a swap. A RiskLimitError means it was refused and never sent. */

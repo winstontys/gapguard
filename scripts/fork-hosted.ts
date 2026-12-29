@@ -81,7 +81,7 @@ let later = 0;
 const closeAt = Date.now() + 5 * 60_000;
 const protectionOf = protectionPerUser(settings, {
   now: () => Date.now() + later,
-  session: () => ({ closeAt, reopenAt: closeAt + 17 * 3_600_000 }),
+  session: (at) => { const next = at < closeAt + 17 * 3_600_000 ? closeAt : closeAt + 24 * 3_600_000; return { closeAt: next, reopenAt: next + 17 * 3_600_000 }; },
   risk: async () => ({ sizePct: 2, calmerPct: 95, risky: true, results: null }),
   staleAccounts: () => new Set(),
 });
@@ -93,9 +93,9 @@ await Promise.all([tick(ann), tick(ben)]);
 check(Boolean(suggestion(ann, "open") && suggestion(ben, "open")) && ann.asked + ben.asked === 0, "both get a suggestion, and nothing is opened without them");
 const early = await yes(ann, "open").then(() => "", (err: Error) => err.message);
 check(/accept the risks/.test(early) && ann.asked === 0, "nobody can open a real hedge before accepting the risks");
-await Promise.all([ann.post("risks/agree", { agreed: true }), ben.post("risks/agree", { agreed: true })]);
+await Promise.all([ann.post("risks/agree", { agreed: true, version: 1 }), ben.post("risks/agree", { agreed: true, version: 1 })]);
 
-ben.delayMs = 35_000;
+ben.delayMs = 25_000;
 let benDone = false;
 const benOpens = yes(ben, "open").then(() => (benDone = true), (err: Error) => err.message);
 while (ben.asked === 0) await new Promise((done) => setTimeout(done, 100));

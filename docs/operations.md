@@ -37,12 +37,12 @@ in the database and survive a restart. So does the record of which gap alerts an
 | `prices` | Live xStock prices from Jupiter |
 | `closes` | Stock prices from Yahoo Finance |
 | `broker` | Reading brokerage accounts (every `BROKERAGE_SYNC_MINUTES`) |
-| `telegram` | Sending messages |
+| `notifications` | Sending notifications to browsers |
 
 `failing` means it failed on the last try and may fix itself. A part appears once it has been used.
 
-The owner gets a message when a part breaks and another when it works again, under Alerts on the dashboard and on
-Telegram if it is set up. **Afterbell can't report its own death**, so have something outside it call `/healthz` every few
+The owner gets a message when a part breaks and another when it works again, under Alerts on the dashboard and as a
+notification if those are on. **Afterbell can't report its own death**, so have something outside it call `/healthz` every few
 minutes. It answers only on the same computer, unless it is [hosted](hosting.md).
 
 Time the computer spends asleep doesn't count as a breakdown. Instead, two minutes after it wakes up for good, the owner gets one
@@ -68,18 +68,19 @@ so send the output somewhere that does. `level` 40 is a warning, 50 an error, 60
 | `short is near liquidation` | `mainnet-live` only: act now |
 | `kill switch`, `limits changed`, `protection permission changed` | Someone changed a setting |
 
-Private keys, passwords and the Telegram token are kept out of the log. Transaction signatures are in it, to look up on
+Private keys, passwords and the addresses notifications go to are kept out of the log. Transaction signatures are in it, to look up on
 a Solana explorer.
 
 ## When something breaks
 
 | Symptom | What to do |
 | --- | --- |
-| Something looks wrong with hedging | Press **Stop hedging** or send `/pause` first. Open hedges stay open, and don't close at the reopening until you resume. You can still close them yourself, on the dashboard or with `/unwind`. |
+| Something looks wrong with hedging | Press **Stop hedging** first. Open hedges stay open, and don't close at the reopening until you resume. You can still close them yourself. |
 | `prices` broken, "Too many requests" | Create a free key at https://developers.jup.ag/portal and set `JUPITER_API_KEY`. |
 | `closes` broken | Yahoo's service is unofficial and has no support. Wait, and check whether other Yahoo Finance requests work from that network. |
 | `broker` broken | The last known holdings stay in use, and Auto asks before hedging them. The dashboard gives the reason, usually an expired sign-in. |
-| `telegram` broken | 401 is a wrong `TELEGRAM_BOT_TOKEN`. 409 means another program is using the same bot. It tries again every minute. |
+| `notifications` broken | A browser maker's push service didn't answer. Messages that matter are tried again, and all are under Alerts. |
+| Swaps refused with "a kind of pool this app doesn't know" | Jupiter added one. Run `node scripts/jupiter-format.mjs`, read what changed in `src/hedge/jupiterFormat.json`, run the tests and restart. |
 | The app was off at the reopening | Start it. Simulated hedges due to close are closed at the first check, at the price then. |
 | It crashed during a live hedge | Start it again. The README's "If it's interrupted" table says what it does. |
 
@@ -125,19 +126,19 @@ you on this computer can do the same, so the password protects the dashboard, no
 Browsers send the sign-in cookie for `127.0.0.1` to every port on it. While signed in, don't open another local web server
 you don't trust in the same browser: it would receive the cookie and could act as you.
 
-The dashboard still answers only this computer. In `mainnet-live`, Telegram can pause, lower limits and close hedges, but
-not open them, resume or raise limits.
+The dashboard still answers only this computer.
 
-## Turning on Telegram
+## Turning on notifications
 
-1. Message [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the token.
-2. Message [@userinfobot](https://t.me/userinfobot) to get your chat id.
-3. Send any message to your new bot. A bot can't write to you first.
-4. Put both in `.env` as `TELEGRAM_BOT_TOKEN` and `TELEGRAM_OWNER_CHAT_ID`, and restart. "Afterbell started" should arrive.
+1. Open Afterbell in the browser you use most, and open **Alerts and notifications** at the bottom.
+2. Press **Turn on notifications** and allow them when the browser asks.
+3. A test arrives. Press **Yes, I saw it**. If it didn't come, check that your computer allows notifications from this browser.
 
-In `mainnet-live` this isn't optional. No real hedge opens until a test message has reached the chat, because a warning that
-a hedge is near liquidation has to reach someone: press **Account**, then **Send a test**. Do it again after changing the
-bot or the chat, or after blocking the bot. Closing hedges and pausing work without Telegram.
+In `mainnet-live` this isn't optional. No real hedge opens until you've confirmed a test, because a warning that a hedge is near
+liquidation has to reach someone. Do it again after clearing the browser's data or signing out. Closing hedges and stopping
+work without it.
+
+On an iPhone, open Afterbell in Safari, press Share, then **Add to Home Screen**, and open it from there first.
 
 ## Tests
 
@@ -151,7 +152,7 @@ npm run test:e2e    # the whole app against stand-in services
 GitHub runs these on every push and pull request (`.github/workflows/test.yml`).
 
 `test/e2e` starts the real app in its own process and works it through its dashboard. `standIn.ts` plays Jupiter,
-Yahoo, SnapTrade, moomoo and Telegram, `preload.mjs` sets the clock and blocks every other address, and `weekend.ts`
+Yahoo, SnapTrade, moomoo and a browser's push service, `preload.mjs` sets the clock and blocks every other address, and `weekend.ts`
 sets the scene. To cover a new failure, make the stand-in misbehave and check what the user sees.
 
 Real transactions are tested separately, on a local copy of mainnet with fake funds: see "Testing without money" in the

@@ -1,5 +1,5 @@
 /*
- * Alerts, and where people sign in, the account: password, two-factor sign-in, Telegram and signing out.
+ * Alerts, and where people sign in, the account: password, two-factor sign-in and signing out.
  * Without a sign-in there is no account, so that half stays hidden.
  */
 (() => {
@@ -44,20 +44,11 @@
   const row = (title, text, action = "") => `<li class="plain"><div><b>${title}</b><div class="soft small">${text}</div></div><div></div><div class="act">${action}</div></li>`;
 
   function render() {
-    const test = `<button data-do="telegramTest">Send a test</button>`;
-    const reached = account.telegramWorks ? "Alerts also go to your Telegram. A test message arrived." : "Alerts also go to your Telegram. Send a test to check that they arrive. Real hedges can't open before that.";
-    const telegram = {
-      linked: row("Telegram", reached, `${test} <button data-do="telegramOff">Unlink</button>`),
-      fixed: row("Telegram", reached, test),
-      missing: row("Telegram", "Not set up. Real hedges can't open without it, because a warning has to reach you. The steps are in docs/operations.md."),
-      available: row("Telegram", "Get alerts on your phone, and answer them there.", `<button data-do="telegram">Link Telegram</button>`),
-    }[account.telegram] ?? "";
     dialog.innerHTML = `<div class="head"><h2 id="accountTitle">Your account</h2><button class="quiet" data-do="close">Close</button></div>
       <p class="soft">${esc(account.email)}</p>
       <ul class="list" style="margin-top:14px">
         ${row("Two-factor sign-in", account.twoFactor ? "On. Signing in needs a code from your phone." : "Off. Turn it on so a stolen password isn't enough.", account.twoFactor ? `<button data-do="twoFactorOff">Turn off</button>` : `<button data-do="twoFactor">Turn on</button>`)}
-        ${telegram}
-        ${row("Password", `Changing it signs you out everywhere else${account.hosted && account.telegram === "linked" ? " and unlinks Telegram" : ""}.`, `<button data-do="password">Change</button>`)}
+        ${row("Password", `Changing it signs you out everywhere else, and stops notifications there.`, `<button data-do="password">Change</button>`)}
       </ul>
       <div class="choices"><button data-do="signOut">Sign out</button>${account.owner ? "" : `<button class="stop" data-do="remove">Delete account</button>`}</div>`;
   }
@@ -70,7 +61,9 @@
     render();
   }
 
+  let codes = "";
   const actions = {
+    async copyCodes() { await navigator.clipboard.writeText(codes); say("Copied. Paste them somewhere safe."); },
     close: () => dialog.close(),
     back: render,
     async signOut() { await api("/api/auth/logout", {}); location.replace("/login"); },
@@ -78,7 +71,7 @@
       step(`<h2>Change your password</h2><label>New password (at least 12 characters)<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required autofocus /></label>
         <div class="choices"><button class="main">Save password</button>${back}</div>`).onsubmit = submit(async (f) => {
         await api("/api/account/password", { password: f.password.value });
-        say(`Password changed. Other devices were signed out${account.hosted ? ", and Telegram was unlinked" : ""}.`);
+        say(`Password changed. Other devices were signed out, and get no more notifications.`);
         await reload();
       });
     },
@@ -92,24 +85,18 @@
         <div class="choices"><button class="main">Turn on</button>${back}</div>`).onsubmit = submit(async (f) => {
         const { recoveryCodes } = await api("/api/account/two-factor/finish", { code: f.code.value });
         account.twoFactor = true;
+        // Escape would lose them for good.
+        const stay = (e) => { if (dialog.querySelector("#recoveryCodes")) e.preventDefault(); else dialog.removeEventListener("cancel", stay); };
+        dialog.addEventListener("cancel", stay);
+        codes = recoveryCodes.join("\n");
         dialog.innerHTML = `<h2>Save your recovery codes</h2>
           <p>Two-factor sign-in is on. If you lose your phone, each of these gets you in once. Keep them somewhere safe, because they aren't shown again.</p>
-          <p><code style="font-size:16px;line-height:1.9">${recoveryCodes.map(esc).join("<br />")}</code></p>
-          <div class="choices"><button class="main" data-do="back">I've saved them</button></div>`;
+          <p id="recoveryCodes"><code style="font-size:16px;line-height:1.9">${recoveryCodes.map(esc).join("<br />")}</code></p>
+          <div class="choices"><button data-do="copyCodes">Copy the codes</button><button class="main" data-do="back">I've saved them</button></div>`;
       });
     },
     async twoFactorOff() { await api("/api/account/two-factor/stop", {}); say("Two-factor sign-in is off."); await reload(); },
-    async telegram() {
-      const { bot, code } = await api("/api/account/telegram", {});
-      dialog.innerHTML = `<h2>Link Telegram</h2>
-        <p>Open <a href="https://t.me/${encodeURIComponent(bot)}?start=${encodeURIComponent(code)}" target="_blank" rel="noopener">@${esc(bot)}</a> and press Start. Or send it this message within 15 minutes:</p>
-        <p><code style="overflow-wrap:anywhere">/start ${esc(code)}</code></p>
-        <p class="soft small">Whoever has this message can control hedging on your account, so don't share it.</p>
-        <div class="choices"><button class="main" data-do="reload">Done</button></div>`;
-    },
     reload,
-    async telegramTest() { await api("/api/account/telegram/test", {}); say("Sent. Check that it arrived on your phone."); await reload(); },
-    async telegramOff() { await api("/api/account/telegram/remove", {}); await reload(); },
     remove() {
       step(`<h2>Delete your account?</h2>
         <p>This removes your stocks, limits, hedge history and broker connections from the app at once. It can't be undone. Backups keep a copy until newer ones replace it, normally within two weeks.</p>
@@ -117,7 +104,7 @@
         <div class="choices"><button class="stop">Delete account</button>${back}</div>`).onsubmit = submit(async (f) => {
         if (f.email.value.trim().toLowerCase() !== account.email) throw new Error("That isn't this account's email.");
         await api("/api/account/delete", {});
-        location.replace("/login");
+        location.replace("/login#deleted");
       });
     },
   };
@@ -129,6 +116,95 @@
     if (name) void attempt(async () => actions[name]());
   });
   $("accountBtn").onclick = () => { render(); dialog.showModal(); };
+
+  /* ---------- notifications ---------- */
+
+  /** This browser's own subscription and whether its test was seen: { endpoint, tested }. Null while off. */
+  let device = null, server = null, looked = false;
+  const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const onApple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  const sameKey = (sub) => {
+    const used = new Uint8Array(sub.options.applicationServerKey ?? []);
+    return btoa(String.fromCharCode(...used)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === server.key;
+  };
+  async function save(sub) {
+    const { tested } = await api("/api/notifications/on", { subscription: sub.toJSON() });
+    device = { endpoint: sub.endpoint, tested };
+    drawNotifications();
+  }
+
+  /** The browser may have turned them on earlier, or for someone who was signed in here before. */
+  async function lookForDevice() {
+    const sub = canNotify() ? await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() : null;
+    if (sub && Notification.permission === "granted" && sameKey(sub)) await save(sub);
+  }
+
+  async function turnOn() {
+    if (!canNotify() || Notification.permission === "denied") return showAlertsBox();
+    if (await Notification.requestPermission() !== "granted") { drawNotifications(); throw new Error("Notifications weren't allowed, so nothing changed."); }
+    await navigator.serviceWorker.register("/sw.js");
+    const { pushManager } = await navigator.serviceWorker.ready;
+    const old = await pushManager.getSubscription();
+    if (old && !sameKey(old)) await old.unsubscribe();
+    let sub;
+    try { sub = await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: server.key }); }
+    catch { throw new Error("This browser couldn't turn notifications on. Try Chrome, Edge, Firefox or Safari."); }
+    await save(sub);
+    await test();
+  }
+
+  async function test() {
+    await api("/api/notifications/test", { endpoint: device.endpoint });
+    page.ask(`<h2 id="dialogTitle">Did a notification just appear?</h2>
+      <p>It says "This is a test". It can take a few seconds, and may be in your notification list.</p>
+      <p class="soft small">If you don't see one, check that this computer or phone allows notifications from your browser, and that Do Not Disturb or a Focus is off.</p>
+      <div class="choices"><button class="main" value="yes">Yes, I saw it</button><button class="quiet" value="">No</button></div>`, async () => {
+      await api("/api/notifications/seen", { endpoint: device.endpoint });
+      device.tested = true;
+      server.work = true;
+      drawNotifications();
+      say("Notifications work. Warnings will reach you here.");
+      page.refresh();
+    });
+  }
+
+  async function turnOff() {
+    const sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+    await api("/api/notifications/off", { endpoint: device.endpoint });
+    await sub?.unsubscribe();
+    device = null;
+    drawNotifications();
+    page.refresh();
+  }
+
+  function showAlertsBox() {
+    document.querySelector("dialog[open]")?.close();
+    $("alertsBox").open = true;
+    $("alertsBox").scrollIntoView({ block: "start" });
+  }
+
+  let drawnNotifications = "";
+  function drawNotifications() {
+    const elsewhere = server.work && !device?.tested ? " They already work on another device of yours." : "";
+    const [text, buttons] = !canNotify()
+      ? [onApple ? "To get notifications on an iPhone or iPad, open Afterbell in Safari, tap Share, then Add to Home Screen. Open it from there and come back here."
+        : "This browser can't show notifications. Open Afterbell in Chrome, Edge, Firefox or Safari to turn them on there.", ""]
+      : Notification.permission === "denied" ? ["Notifications are blocked for this page. Allow them in your browser's settings for this site, then reload.", ""]
+      : !device ? ["Get warned when this page isn't open. Your browser has to be running.", `<button class="main" data-notify="on">Turn on notifications</button>`]
+      : device.tested ? ["Notifications are on in this browser.", `<button class="quiet" data-notify="test">Send a test</button> <button class="quiet" data-notify="off">Turn off</button>`]
+      : ["Notifications are on, but you haven't confirmed that a test arrived.", `<button class="main" data-notify="test">Send a test</button> <button class="quiet" data-notify="off">Turn off</button>`];
+    const html = `<p>${text}${elsewhere}</p>${buttons ? `<div class="actions">${buttons}</div>` : ""}`;
+    if (html !== drawnNotifications) $("notifications").innerHTML = drawnNotifications = html;
+  }
+  $("notifications").addEventListener("click", (e) => {
+    const button = e.target.closest("[data-notify]");
+    if (!button) return;
+    button.disabled = true;
+    void attempt({ on: turnOn, test, off: turnOff }[button.dataset.notify]).finally(() => { button.disabled = false; });
+  });
+  /** For the wallet's steps. */
+  page.turnOnNotifications = () => attempt(device ? test : turnOn);
 
   /* ---------- alerts ---------- */
 
@@ -142,6 +218,9 @@
   window.addEventListener("gapguard:state", (e) => {
     account = e.detail.account ?? null;
     $("accountBtn").hidden = !account;
+    server = e.detail.notifications;
+    if (server) drawNotifications();
+    if (server && !looked) { looked = true; lookForDevice().catch(() => {}); }
     if ($("alertsBox").open) loadAlerts().catch(() => {});
   });
 })();

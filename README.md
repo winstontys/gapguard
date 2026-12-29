@@ -21,8 +21,8 @@ Afterbell turns that into a tool:
   moved while you couldn't act, how well the 24/7 market called the open, and what the hedge was
   worth.
 
-It runs as a **local dashboard**, a **Telegram bot**, or both — Telegram is optional, so you can try
-the whole thing with no accounts and no money.
+Everything happens in your browser: the app, the approvals and the notifications. You can try the whole thing with no
+accounts and no money.
 
 > Practice software, not financial advice. Afterbell is independent, and not affiliated with or endorsed by the companies,
 > funds, brokers, wallets or token issuers named here.
@@ -146,7 +146,7 @@ Everything is on one page, and it refreshes every 20 seconds.
   Practice and real results are never added together.
 - **The side panel** has the wallet and broker connections, what Afterbell may do on its own, and your limits.
   "Manage stocks and accounts" opens the details.
-- **Alerts** keeps the messages Afterbell sent you, whether or not you use Telegram.
+- **Alerts and notifications** turns on browser notifications, and keeps the messages Afterbell sent you.
 - **Stop hedging** is always in the header. The strip at the very top says whether hedges are practice or real money.
 
 To see every state with sample data, run `npm run preview:ui` and open
@@ -154,7 +154,7 @@ http://127.0.0.1:8790/?scene=ask (also `results`, `planned`, `auto`, `open`, `em
 
 The server binds to loopback only, and action routes additionally require a loopback client, because
 in `mainnet-live` those buttons sign transactions. Refusals from the risk limits surface in the UI
-exactly as they do in Telegram (e.g. asking for a $150 short against a $100 per-hedge cap).
+(e.g. asking for a $150 short against a $100 per-hedge cap).
 
 ## How a hedge works
 
@@ -214,12 +214,12 @@ These are live values from Sept 2026, at the default 40% target LTV:
 | NVDA, TSLA | 2.25 | $281.25 |
 
 Also keep:
-- **~0.04 SOL** for first-time account rent (mostly refunded when the position closes), plus fees.
+- **~0.055 SOL** in the wallet before the first hedge: about 0.04 for first-time account rent (mostly refunded when the position closes), plus fees.
 - **Spare USDC**, about 20% of the short's size, beyond the collateral. If the stock rises, the
   buyback costs more than the sale brought in, and the collateral stays locked until the loan is
   repaid.
 
-`/wallet`, or the dashboard header, shows the address and balances.
+The dashboard shows the address and balances.
 
 ## Connecting a brokerage account
 
@@ -315,26 +315,14 @@ Holding less of a stock lowers the same risk without those costs.
 The first version waited for a 2% drop. That made bad openings worse in one half of the data and better in the other, so it
 was replaced. Method, results, weaknesses and how to rerun it: [research/README.md](research/README.md).
 
-## Telegram commands
+## Notifications
 
-Optional — leave the token blank to run dashboard-only.
+Press **Turn on notifications** under **Alerts and notifications**, then confirm that the test arrived. Each browser is turned on
+by itself. They arrive while Afterbell is closed, as long as that browser is running. On an iPhone, add Afterbell to the Home
+Screen first. The browsers inside wallet apps can't show notifications, so use your ordinary one for them.
 
-| Command | What it does |
-| --- | --- |
-| `/holdings add <TICKER> <SHARES>` | Track a real position, e.g. `/holdings add AAPL 100` |
-| `/holdings`, `/holdings remove <id>`, `/holdings clear` | List or remove tracked positions |
-| `/status` | Market state, live gap and exposure per holding, and open shorts |
-| `/hedge <TICKER> <USD>` | Open a simulated short. In `mainnet-live`, hedges are only opened on the dashboard |
-| `/unwind <TICKER> <USD\|all>` | Close some or all of a short |
-| `/protect ask\|auto\|off` | How much automatic protection may do by itself |
-| `/approve <ID>`, `/decline <ID>` | Answer a proposed hedge |
-| `/report` | Reconciliation for the most recent close → open |
-| `/wallet` | The wallet that pays for hedges, and its balances |
-| `/pause`, `/resume` | Kill switch |
-| `/limits maxPerHedge <USD>`, `/limits maxDaily <USD>`, `/limits maxOpen <USD>`, `/limits gapThreshold <PCT>` | Adjust limits |
-
-With accounts on, or in `mainnet-live`, the chat can stop and tighten but not loosen: resuming, raising limits and `/protect auto`
-have to be done on the dashboard.
+Messages are encrypted for your browser before they leave, and go through its maker's push service (Google, Apple, Mozilla or
+Microsoft). Every message is also kept under Alerts.
 
 ## Real-market ticker coverage
 
@@ -404,9 +392,6 @@ Every value in `.env.example` has a working default, so the file runs as-is. Wor
 - `TEST_WALLET`, `WALLET_PRIVATE_KEY`, `WALLET_KEYPAIR_PATH`: a throwaway key for tests on a local copy
   of Solana. Leave them alone otherwise. Real hedges are paid from the wallet a user connects and
   confirms on the dashboard (see "Paying for hedges").
-- `TELEGRAM_BOT_TOKEN` / `TELEGRAM_OWNER_CHAT_ID`: **optional**. Leave blank for dashboard-only;
-  fill them in (free, via [@BotFather](https://t.me/BotFather) and
-  [@userinfobot](https://t.me/userinfobot)) to get push alerts and bot commands.
 - `SOLANA_RPC_URL` / `SOLANA_WS_URL`: a paid provider (Helius, Triton, etc.) for `mainnet-live`.
   Public RPC rate-limits Kamino market loads.
 - `WEB_PORT`: dashboard port, default 8788.
@@ -417,7 +402,7 @@ Every value in `.env.example` has a working default, so the file runs as-is. Wor
 
 - `mainnet-dry-run` is the default. It does real reads and gap math, and simulates hedges.
 - `mainnet-live` opens and closes real Kamino shorts. It needs `REQUIRE_SIGN_IN=true`, and
-  opens nothing until Telegram has received a test message, so that liquidation warnings reach you.
+  opens nothing until you've confirmed that a test notification arrived, so that liquidation warnings reach you.
 - `devnet` covers generic Solana plumbing only, since xStocks, Kamino and Jupiter are mainnet-only.
 
 ## Testing without money (mainnet fork)
@@ -448,12 +433,12 @@ against any non-local RPC, since it signs and sends real transactions.
 - **Spending caps are enforced in code.** Editing `.env` only changes the cap values; the
   enforcement lives in `src/hedge/riskLimits.ts`. Unwinds skip the caps because closing a short only
   reduces risk.
-- **Breakdowns are reported.** If prices, the broker, Telegram or the checks themselves stop working for 10 minutes,
+- **Breakdowns are reported.** If prices, the broker, notifications or the checks themselves stop working for 10 minutes,
   you're told, and told again when they're back. `/healthz` gives the same to a monitoring tool.
 - **Nothing is watched while the computer sleeps.** No alert is sent and no hedge opens or closes. After a sleep of 10 minutes
   or more you're told from when until when. Keep the computer awake around the market's close and opening.
 - **Interrupted hedges are recovered** and **shorts near liquidation raise an alert** (see "How a hedge
-  works"). Without Telegram, alerts appear only on the dashboard.
+  works"). Without notifications, alerts appear only on the dashboard.
 - **LTV ceiling:** a short can't open above 60% LTV, regardless of config.
 - **The dashboard is loopback-only**, since its buttons can sign transactions. In `mainnet-live` it also
   asks for a password. With `HOSTED=true` it is public, wallet keys are refused, and so is live mode unless Solana is a
@@ -598,18 +583,19 @@ Unit tests cover:
 - `src/hedge/recovery.ts`: settles hedges that were interrupted.
 - `src/hedge/liquidation.ts`, `src/hedge/safety.ts`: liquidation risk, and the loop that checks it.
 - `src/hedge/kamino.ts`: Kamino xStocks Market reads, transaction building, simulation, and sending.
-- `src/hedge/jupiter.ts`: Jupiter Swap API v1 quote/sign/send.
+- `src/hedge/jupiter.ts`: Jupiter Swap API v1 quote/sign/send. `swapCheck.ts` and `jupiterFormat.ts` read every swap before it is signed.
+- `src/hedge/loanCheck.ts`: compares the record of real hedges with the loans behind them.
 - `src/hedge/shortMath.ts`: collateral sizing, buyback headroom, base-unit conversion.
 - `src/hedge/riskLimits.ts`: spending caps, kill switch, and LTV ceiling.
 
 **Interfaces, wallet, tickers, storage**
 - `src/web/server.ts`, `src/web/index.html`: the local dashboard and its JSON API.
-- `src/telegram/`: bot (optional), commands, and message formatting.
+- `src/notify/`: browser notifications, encrypted for each browser.
 - `src/wallet/`: keypair, RPC connection, balances, and send/confirm/simulate helpers.
 - `src/xstocks/`: xStock ticker → mint registry and xStock ↔ real ticker mapping.
 - `src/portfolio/db.ts`: holdings, hedge ledger, and price snapshots (SQLite).
 - `src/portfolio/migrations/`, `src/portfolio/migrate.ts`: the database structure, one numbered file per change.
-- `src/alerts.ts`: messages to a user, on the dashboard and Telegram.
+- `src/alerts.ts`: messages to a user, on the dashboard and as notifications.
 
 **Accounts and hosting**
 - `src/users/context.ts`: whose data the running code may touch.

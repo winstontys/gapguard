@@ -5,7 +5,7 @@ import { appUrl, config } from "../config.js";
 import { logger } from "../logger.js";
 import { currentUserId, OWNER_ID } from "../users/context.js";
 import { deleteSecret, getSecret, setSecret } from "../users/secrets.js";
-import { escapeMd } from "../telegram/format.js";
+import { escapeMd } from "../format.js";
 import { forEachUser } from "../users/users.js";
 import { health } from "../ops/health.js";
 import { resolveXStockFor } from "../xstocks/underlying.js";

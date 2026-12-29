@@ -93,13 +93,16 @@ async function walletsWithLoan(): Promise<string[]> {
 
 export const hasOpenLoan = async (): Promise<boolean> => (await walletsWithLoan()).length > 0;
 
-/** Interest up to this part of what was borrowed counts as ours. Anything beyond that is taken to be someone else's loan. */
+/** Interest up to this part of what was borrowed counts as ours, and more the longer it is open. Anything beyond that is taken to be someone else's loan. */
 const INTEREST_ROOM = 0.1;
+const INTEREST_ROOM_PER_YEAR = 0.6;
+const YEAR_MS = 365 * 24 * 60 * 60_000;
 
 /** What Afterbell's own loan in this wallet can have grown to, in whole tokens. */
 function ownLoan(loan: OpenedLoan | undefined, decimals: number): { left: number; most: number } {
   const [left, borrowed] = [loan?.left ?? 0n, loan?.borrowed ?? 0n].map((raw) => Number(raw) / 10 ** decimals) as [number, number];
-  return { left, most: left + borrowed * INTEREST_ROOM };
+  const years = Math.max(0, Date.now() - (loan?.since ?? Date.now())) / YEAR_MS;
+  return { left, most: left + borrowed * (INTEREST_ROOM + INTEREST_ROOM_PER_YEAR * years) };
 }
 
 /** How much of what is owed on an xStock is ours to close, in whole tokens: all of it, unless part was borrowed outside Afterbell. */

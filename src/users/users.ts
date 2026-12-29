@@ -18,13 +18,12 @@ export class AccountError extends Error {}
 export interface User {
   id: number;
   email: string | null;
-  telegramChatId: string | null;
   createdTs: number;
   disabledTs: number | null;
 }
 
-const COLUMNS = `id, email, telegram_chat_id AS telegramChatId, created_ts AS createdTs, disabled_ts AS disabledTs`;
-const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+const COLUMNS = `id, email, created_ts AS createdTs, disabled_ts AS disabledTs`;
+export const sessionHash = (token: string) => createHash("sha256").update(token).digest("hex");
 
 /* ---------- people ---------- */
 
@@ -37,10 +36,6 @@ export function findUserByEmail(email: string): User | undefined {
 }
 
 /** Only accounts that are still allowed in. */
-export function findUserByTelegram(chatId: string): User | undefined {
-  return getDb().prepare(`SELECT ${COLUMNS} FROM users WHERE telegram_chat_id = ? AND disabled_ts IS NULL`).get(chatId) as User | undefined;
-}
-
 export function listUsers(): User[] {
   return getDb().prepare(`SELECT ${COLUMNS} FROM users ORDER BY id`).all() as User[];
 }
@@ -91,15 +86,13 @@ export async function passwordMatches(userId: number | undefined, password: unkn
   return checkPassword(password, stored ?? null);
 }
 
-/** Signs out every session except `keep` and unlinks Telegram, since a changed password usually means someone else got in. */
+/** Signs out every session except `keep` and turns their notifications off, since a changed password usually means someone else got in. */
 export async function setPassword(userId: number, password: unknown, keep?: string): Promise<void> {
   const passwordHash = await hashPassword(checkedPassword(password));
   getDb().transaction(() => {
     getDb().prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(passwordHash, userId);
-    getDb().prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`).run(userId, keep ? hash(keep) : "");
+    endOtherSessions(userId, keep);
     dropCodes("reset", userId);
-    dropCodes("telegram", userId);
-    unlinkTelegram(userId);
   })();
 }
 
@@ -145,7 +138,7 @@ export interface Session {
 export function startSession(userId: number, now = Date.now()): string {
   const token = randomBytes(32).toString("base64url");
   getDb().prepare(`DELETE FROM sessions WHERE created_ts < ? OR seen_ts < ?`).run(now - SESSION_MAX_MS, now - SESSION_IDLE_MS);
-  getDb().prepare(`INSERT INTO sessions (token_hash, user_id, created_ts, seen_ts, confirmed_ts) VALUES (?, ?, ?, ?, ?)`).run(hash(token), userId, now, now, now);
+  getDb().prepare(`INSERT INTO sessions (token_hash, user_id, created_ts, seen_ts, confirmed_ts) VALUES (?, ?, ?, ?, ?)`).run(sessionHash(token), userId, now, now, now);
   return token;
 }
 
@@ -156,38 +149,42 @@ export function readSession(token: string | undefined, now = Date.now()): Sessio
       `SELECT s.user_id AS userId, s.seen_ts AS seenTs, s.confirmed_ts AS confirmedTs FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.created_ts >= ? AND s.seen_ts >= ? AND u.disabled_ts IS NULL`
     )
-    .get(hash(token), now - SESSION_MAX_MS, now - SESSION_IDLE_MS) as { userId: number; seenTs: number; confirmedTs: number } | undefined;
+    .get(sessionHash(token), now - SESSION_MAX_MS, now - SESSION_IDLE_MS) as { userId: number; seenTs: number; confirmedTs: number } | undefined;
   if (!row) return null;
-  if (now - row.seenTs >= SEEN_EVERY_MS) getDb().prepare(`UPDATE sessions SET seen_ts = ? WHERE token_hash = ?`).run(now, hash(token));
+  if (now - row.seenTs >= SEEN_EVERY_MS) getDb().prepare(`UPDATE sessions SET seen_ts = ? WHERE token_hash = ?`).run(now, sessionHash(token));
   return { userId: row.userId, token, confirmedTs: row.confirmedTs };
 }
 
 export function confirmSession(token: string, now = Date.now()): void {
-  getDb().prepare(`UPDATE sessions SET confirmed_ts = ? WHERE token_hash = ?`).run(now, hash(token));
+  getDb().prepare(`UPDATE sessions SET confirmed_ts = ? WHERE token_hash = ?`).run(now, sessionHash(token));
 }
 
+/** Signs out here, and stops this browser's notifications: the next person to use it shouldn't see them. */
 export function endSession(token: string): void {
-  getDb().prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(hash(token));
+  getDb().prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(sessionHash(token));
+  getDb().prepare(`DELETE FROM push_devices WHERE session_hash = ?`).run(sessionHash(token));
 }
 
-/** Signs the account out everywhere but here. */
-export function endOtherSessions(userId: number, keep: string): void {
-  getDb().prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`).run(userId, hash(keep));
+/** Signs the account out everywhere but here, and stops the notifications there. */
+export function endOtherSessions(userId: number, keep?: string): void {
+  const here = keep ? sessionHash(keep) : "";
+  getDb().prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`).run(userId, here);
+  getDb().prepare(`DELETE FROM push_devices WHERE user_id = ? AND session_hash IS NOT ?`).run(userId, here);
 }
 
 /* ---------- one-time codes ---------- */
 
-type CodeKind = "invite" | "reset" | "recovery" | "telegram";
+type CodeKind = "invite" | "reset" | "recovery";
 
 export function issueCode(kind: CodeKind, userId: number | null, ttlMs: number | null, now = Date.now()): string {
   const code = randomBytes(kind === "recovery" ? 10 : 24).toString(kind === "recovery" ? "hex" : "base64url");
   getDb().prepare(`DELETE FROM one_time_codes WHERE expires_ts < ?`).run(now);
-  getDb().prepare(`INSERT INTO one_time_codes (code_hash, kind, user_id, expires_ts) VALUES (?, ?, ?, ?)`).run(hash(code), kind, userId, ttlMs === null ? null : now + ttlMs);
+  getDb().prepare(`INSERT INTO one_time_codes (code_hash, kind, user_id, expires_ts) VALUES (?, ?, ?, ?)`).run(sessionHash(code), kind, userId, ttlMs === null ? null : now + ttlMs);
   return code;
 }
 
 function codeIsGood(kind: CodeKind, code: string, now = Date.now()): boolean {
-  return getDb().prepare(`SELECT 1 FROM one_time_codes WHERE code_hash = ? AND kind = ? AND (expires_ts IS NULL OR expires_ts >= ?)`).get(hash(code), kind, now) !== undefined;
+  return getDb().prepare(`SELECT 1 FROM one_time_codes WHERE code_hash = ? AND kind = ? AND (expires_ts IS NULL OR expires_ts >= ?)`).get(sessionHash(code), kind, now) !== undefined;
 }
 
 /** Uses a code up. Null if it's wrong, spent or expired, or belongs to someone other than `userId`. */
@@ -197,7 +194,7 @@ export function redeemCode(kind: CodeKind, code: string, userId?: number, now = 
       `DELETE FROM one_time_codes WHERE code_hash = @hash AND kind = @kind AND (expires_ts IS NULL OR expires_ts >= @now)
        AND (@userId IS NULL OR user_id = @userId) RETURNING user_id AS userId`
     )
-    .get({ hash: hash(code), kind, now, userId: userId ?? null }) as { userId: number | null } | undefined;
+    .get({ hash: sessionHash(code), kind, now, userId: userId ?? null }) as { userId: number | null } | undefined;
   return row ?? null;
 }
 
@@ -205,30 +202,16 @@ export function dropCodes(kind: CodeKind, userId: number): void {
   getDb().prepare(`DELETE FROM one_time_codes WHERE kind = ? AND user_id = ?`).run(kind, userId);
 }
 
-/* ---------- Telegram ---------- */
-
-/** Points a Telegram chat at the account the code was made for. A chat serves one account. */
-export function linkTelegram(chatId: string, code: string): User | null {
-  return getDb().transaction(() => {
-    const userId = redeemCode("telegram", code)?.userId;
-    if (!userId) return null;
-    getDb().prepare(`UPDATE users SET telegram_chat_id = NULL WHERE telegram_chat_id = ?`).run(chatId);
-    getDb().prepare(`UPDATE users SET telegram_chat_id = ? WHERE id = ?`).run(chatId, userId);
-    return getUser(userId) ?? null;
-  })();
-}
-
-export function unlinkTelegram(userId: number): void {
-  getDb().prepare(`UPDATE users SET telegram_chat_id = NULL WHERE id = ?`).run(userId);
-}
-
 /* ---------- background work ---------- */
 
 const AT_ONCE = 8;
 
+/** All of them, or at least three and more than one in ten. */
+export const tooManyFailed = (failed: number, all: number): boolean => failed > 0 && (failed === all || (failed >= 3 && failed > all / 10));
+
 /**
- * Runs `fn` as every active user, or every one with `disabledToo`, a few at a time. One user's failure never stops the others. Throws only if it
- * failed for everyone, because then the fault is Afterbell's and not one account's.
+ * Runs `fn` as every active user, or every one with `disabledToo`, a few at a time. One user's failure never stops the others. Throws if it
+ * failed for everyone or for many, because then the fault is Afterbell's and not one account's.
  */
 export async function forEachUser(what: string, fn: (userId: number) => Promise<unknown>, { disabledToo = false } = {}): Promise<void> {
   const ids = getDb().prepare(`SELECT id FROM users ${disabledToo ? "" : "WHERE disabled_ts IS NULL"} ORDER BY id`).pluck().all() as number[];
@@ -246,5 +229,5 @@ export async function forEachUser(what: string, fn: (userId: number) => Promise<
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, next));
-  if (users > 0 && errors.length === users) throw errors[0];
+  if (tooManyFailed(errors.length, users)) throw errors[0];
 }

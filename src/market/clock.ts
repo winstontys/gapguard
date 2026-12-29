@@ -160,13 +160,28 @@ const MAX_LOOKAHEAD_MINUTES = 8 * 24 * 60; // 8 days - covers even a holiday-adj
  * longer than a holiday-adjacent long weekend).
  */
 export function getMarketState(now: Date = new Date()): MarketState {
+  const at = now.getTime();
+  let stretch = stretches.find((s) => at >= s.from && at < s.until);
+  if (!stretch) {
+    const from = Math.floor(at / 60_000) * 60_000;
+    stretch = { from, until: walkToNextTransition(new Date(from)).getTime(), isOpen: isMarketOpen(now) };
+    stretches.unshift(stretch);
+    stretches.length = Math.min(stretches.length, 8);
+  }
+  return { isOpen: stretch.isOpen, nextTransition: new Date(stretch.until), msUntilNextTransition: stretch.until - at };
+}
+
+/** Times known to be all open or all closed. The walk takes several milliseconds, and every user's checks ask. */
+const stretches: { from: number; until: number; isOpen: boolean }[] = [];
+
+function walkToNextTransition(now: Date): Date {
   const open = isMarketOpen(now);
-  let cursor = new Date(now);
+  let cursor = now;
 
   for (let i = 0; i < MAX_LOOKAHEAD_MINUTES; i++) {
     cursor = new Date(cursor.getTime() + 60_000);
     if (isMarketOpen(cursor) !== open) {
-      return { isOpen: open, nextTransition: cursor, msUntilNextTransition: cursor.getTime() - now.getTime() };
+      return cursor;
     }
   }
 

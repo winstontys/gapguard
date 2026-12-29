@@ -3,7 +3,7 @@ import { config } from "./config.js";
 
 /**
  * Redacts key-shaped values from every log sink (including whatever forwards
- * logs to Telegram) so a wallet secret can never leak through a log line.
+ * logs) so a wallet secret can never leak through a log line.
  */
 const SECRET_KEY_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{64,128}$/; // base58 secret key shape
 

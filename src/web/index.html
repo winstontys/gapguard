@@ -4,6 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Afterbell</title>
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" href="/icon-192.png" />
+<link rel="apple-touch-icon" href="/icon-180.png" />
+<meta name="apple-mobile-web-app-title" content="Afterbell" />
 <link rel="stylesheet" href="/style.css" />
 <style>
   /* The dashboard. The shared look is in style.css. */
@@ -189,6 +193,7 @@
       <p class="now" id="guardNow"></p>
       <ol class="stages" id="stages"></ol>
       <p class="small soft" id="guardWhy"></p>
+      <div id="guardSetup"></div>
       <div id="ask"></div>
       <div id="hedgesSection" hidden><h3>Open hedges</h3><div id="openHedges"></div></div>
       <div id="activitySection" hidden><h3>Latest</h3><ul class="activity" id="activity"></ul></div>
@@ -201,7 +206,7 @@
       <ul class="list" id="trades"></ul>
       <p class="small soft prose" id="historyNote" style="margin-top:12px" hidden>A hedge gains when its stock falls. When a hedge loses because the stock rose, the shares you own gained. Results are before fees.</p>
       <details><summary>How your stocks opened last time</summary><div id="report"><p class="soft">Loading…</p></div></details>
-      <details id="alertsBox"><summary>Alerts</summary><div id="alerts"><p class="soft">Loading…</p></div></details>
+      <details id="alertsBox"><summary>Alerts and notifications</summary><div id="notifications"></div><div id="alerts"><p class="soft">Loading…</p></div></details>
     </section>
   </div>
 

@@ -1,6 +1,6 @@
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import { escapeMd } from "../telegram/format.js";
+import { escapeMd } from "../format.js";
 import { OWNER_ID } from "../users/context.js";
 
 /** The app looks at the clock far more often than this. A longer gap means that nothing in it ran: the computer slept, or its host froze it. */

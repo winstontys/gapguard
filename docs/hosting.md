@@ -13,7 +13,10 @@ and tested on a local copy with fake money (`npm run fork:hosted`), but not open
 - A disk that survives restarts, mounted at `/data`. Everything is in there: the database and its backups.
 - **One** running copy. The database is a single file, and a second copy on the same disk refuses to start.
 - An https address.
-- About 512 MB of memory.
+- 1 GB of memory and one processor. With 200 test users it reached about 500 MB.
+- At least 2 GB of disk, with a warning when it fills up. Two weeks of prices and their backups take about 600 MB, and an upgrade needs
+  room for one more copy of the database.
+- At least 30 seconds between asking the app to stop and ending it by force, so that a running hedge can finish.
 
 ## Settings
 
@@ -65,8 +68,8 @@ gapguard invite                  # after setting up the monitor below: a link th
 Afterbell doesn't send email, so you pass these links on yourself. Each works once. Turn on two-factor sign-in for
 your own account first, under **Account**.
 
-Telegram chats linked on a hosted copy can stop hedging and lower limits, but resuming, raising limits and automatic mode
-need the dashboard, because a chat can't ask for a password.
+Set `SUPPORT_EMAIL` to an address people can write to. The sign-in page shows it to anyone who forgot their password or needs
+an invite. Notifications need the site to be on `https`, which the steps above give you.
 
 `gapguard help` lists the rest: `users`, `reset-link`, `reset-2fa`, `disable`, `enable`, `backup`, `restore` and
 `rotate-key`. To let anyone sign up without an invite, set `SIGNUP=open`; to let nobody, `closed`.

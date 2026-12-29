@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ny, telegramEnv } from "./app.js";
+import { ny, pushEnv } from "./app.js";
 import { app, history, world, weekend, reopen, state, proposal, shorts, closedTrade, FRIDAY_CLOSE, SATURDAY, MONDAY_OPEN, MINUTE } from "./weekend.js";
 
 const AFTERNOON = FRIDAY_CLOSE - 60 * MINUTE;
@@ -8,7 +8,7 @@ const told = (what: RegExp) => app.until(`a message matching ${what}`, () => wor
 
 /** Says yes on Friday afternoon, an hour before the close. */
 async function agree() {
-  await weekend(telegramEnv);
+  await weekend(pushEnv);
   await app.start(AFTERNOON);
   const asked = await proposal();
   const yes = await app.post("/api/proposals/approve", { id: asked.id });
@@ -61,7 +61,7 @@ describe("a yes given before the close", () => {
   });
 
   it("follows an early close", async () => {
-    await weekend(telegramEnv);
+    await weekend(pushEnv);
     const open = ny("2026-12-24 09:30");
     const close = ny("2026-12-24 13:00");
     world.quotes.QQQ = { price: 500, time: close };
@@ -138,6 +138,8 @@ describe("when prices are missing", () => {
     expect(s.holdings.find((h: { ticker: string }) => h.ticker === "QQQ").protection.risk).toBeNull();
     expect(await shorts()).toEqual([]);
     world.down.closes = false;
+    // Yahoo is left alone for half a minute after a failure.
+    await app.setClock(AT_THE_CLOSE + 45_000);
     await app.until("the hedge", async () => (await shorts())[0]);
   });
 });

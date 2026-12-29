@@ -171,6 +171,35 @@ describe("what a swap transaction contains", () => {
     await expect(contents(fee)).rejects.toThrow(/platform fee/);
   });
 
+  // Jupiter's program reads from the front and ignores what follows, so the end can say anything.
+  it("isn't fooled by a clean copy of the terms after the real ones", async () => {
+    const padded = altered((ixs) => {
+      const ix = swapIx(ixs);
+      const real = Buffer.from(ix.data);
+      const clean = real.subarray(real.length - 19);
+      const bad = Buffer.from(real);
+      bad.writeBigUInt64LE(1n, bad.length - 11);
+      bad.writeUInt16LE(10_000, bad.length - 3);
+      ix.data = Buffer.concat([bad, clean]);
+      return ixs;
+    });
+    await expect(contents(padded)).rejects.toThrow(/extra bytes/);
+  });
+
+  it.each([
+    ["taking it from another account", 2, /pay from the wallet's own account/],
+    ["paying into another account", 3, /pay into the wallet's own account/],
+    ["paying into another account through the optional slot", 4, /pays into another account/],
+    ["buying another token", 5, /buys something else/],
+  ])("refuses %s", async (_, slot, why) => {
+    const moved = altered((ixs) => {
+      const { keys } = swapIx(ixs);
+      keys[slot] = { ...keys[slot]!, pubkey: stranger };
+      return ixs;
+    });
+    await expect(contents(moved)).rejects.toThrow(why);
+  });
+
   it("refuses another payer or a second signer", async () => {
     await expect(contents(altered((ixs) => ixs, stranger))).rejects.toThrow(/this wallet alone/);
   });
@@ -257,6 +286,15 @@ describe("what a swap transaction would do", () => {
     const attempt = effects({ ...good, ...change });
     await expect(attempt).rejects.toThrow(why);
     await expect(attempt).rejects.toBeInstanceOf(RiskLimitError);
+  });
+
+  it("refuses an account that someone else could close and replace, even if that was so before", async () => {
+    const shared = (amount: bigint) => {
+      const data = tokenAccount(sell.quote.outputMint, owner, amount, { close: true });
+      stranger.toBuffer().copy(data, 133);
+      return data;
+    };
+    await expect(effects({ ...good, output: shared(100n + OUT) }, { output: shared(100n) })).rejects.toThrow(/someone else can close/);
   });
 
   it("refuses a new account that someone else can spend from", async () => {

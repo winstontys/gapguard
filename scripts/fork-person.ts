@@ -49,5 +49,5 @@ export async function moveIn(ticker: string, xstockTicker: string): Promise<void
 export async function proveWallet(key = user): Promise<void> {
   const { message } = await post("prove/start", { address: key.publicKey.toBase58() });
   await post("prove/finish", { signature: signMessage(message, key), wallet: "Phantom" });
-  await post("risks/agree", { agreed: true });
+  await post("risks/agree", { agreed: true, version: 1 });
 }

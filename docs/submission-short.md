@@ -32,7 +32,7 @@ I measured that before building anything.
 3. It hedges with a **real on-chain short**: borrow the xStock from Kamino against USDC collateral, sell it on Jupiter.
 4. After the open it reconciles — actual gap, what your frozen position moved, how wrong the prediction was, what the hedge earned.
 
-Runs as a local dashboard, a Telegram bot, or both.
+Runs in the browser, with browser notifications.
 
 ## Why a short
 

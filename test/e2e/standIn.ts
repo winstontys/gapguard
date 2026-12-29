@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createDecipheriv, createECDH, hkdfSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const xstocks = JSON.parse(readFileSync(new URL("../../data/xstocks.json", import.meta.url), "utf-8")) as unknown;
@@ -23,18 +24,31 @@ export interface Bar {
   close: number | null;
 }
 
-export interface TelegramMessage {
-  chatId: string;
-  text: string;
-  markdown: boolean;
-}
+/** A browser with notifications on, which can read what is sent to it as a real one would (RFC 8291). */
+export class Browser {
+  private readonly pair = createECDH("prime256v1");
+  private readonly auth = randomBytes(16);
+  constructor() {
+    this.pair.generateKeys();
+  }
 
-const BOT_TOKEN = "123456:stand-in-token";
-export const OWNER_CHAT = 777;
+  subscription(endpoint: string) {
+    return { endpoint, keys: { p256dh: this.pair.getPublicKey("base64url"), auth: this.auth.toString("base64url") } };
+  }
+
+  read(body: Buffer): string {
+    const salt = body.subarray(0, 16), length = body[20]!, sender = body.subarray(21, 21 + length), sealed = body.subarray(21 + length);
+    const hkdf = (key: Buffer, by: Buffer, info: Buffer | string, size: number) => Buffer.from(hkdfSync("sha256", key, by, info, size));
+    const secret = hkdf(this.pair.computeSecret(sender), this.auth, Buffer.concat([Buffer.from("WebPush: info\0"), this.pair.getPublicKey(), sender]), 32);
+    const open = createDecipheriv("aes-128-gcm", hkdf(secret, salt, "Content-Encoding: aes128gcm\0", 16), hkdf(secret, salt, "Content-Encoding: nonce\0", 12)).setAuthTag(sealed.subarray(-16));
+    const text = Buffer.concat([open.update(sealed.subarray(0, -16)), open.final()]);
+    return text.subarray(0, text.lastIndexOf(2)).toString("utf-8");
+  }
+}
 
 /**
  * Pretends to be every outside service the app talks to: Jupiter prices, Yahoo closes, DEX history,
- * SnapTrade, moomoo and Telegram. Tests set the fields to say what each one answers.
+ * SnapTrade, moomoo and the browsers' push services. Tests set the fields to say what each one answers.
  */
 export class StandIn {
   /** Live xStock price by xStock ticker, e.g. QQQX. */
@@ -48,18 +62,15 @@ export class StandIn {
   filings: Record<string, number[]> = {};
   /** NVIDIA's investor calendar: titles and Pacific times such as "02/24/2027 14:00:00". */
   calendar: { Title: string; StartDate: string }[] = [];
-  down = { results: false, prices: false, closes: false, broker: false, telegram: false };
-  /** Whether the user blocked the bot. */
-  blocked = false;
-  telegramToken = BOT_TOKEN;
-  readonly messages: TelegramMessage[] = [];
-  /** Messages Telegram refused, which the user never sees. */
-  readonly refused: string[] = [];
+  down = { results: false, prices: false, closes: false, broker: false, push: false };
+  /** Whether the browser turned notifications off by itself. */
+  unsubscribed = false;
+  readonly browser = new Browser();
+  /** Notifications the browser showed. */
+  readonly messages: { text: string }[] = [];
   readonly requests: string[] = [];
   url = "";
 
-  private updates: Record<string, unknown>[] = [];
-  private nextUpdate = 1;
   /** How far the app's clock is from the real one, so messages carry the time the app thinks it is. */
   clockOffsetMs = 0;
   private readonly server = createServer((req, res) => {
@@ -76,22 +87,6 @@ export class StandIn {
     await new Promise((done) => this.server.close(done));
   }
 
-  /** The user types something to the bot. */
-  say(text: string, chatId = OWNER_CHAT, sentAgoMs = 0): void {
-    const command = text.split(/\s/)[0]!;
-    this.updates.push({
-      update_id: this.nextUpdate++,
-      message: {
-        message_id: this.nextUpdate,
-        date: Math.floor((Date.now() + this.clockOffsetMs - sentAgoMs) / 1000),
-        chat: { id: chatId, type: "private", first_name: "Owner" },
-        from: { id: chatId, is_bot: false, first_name: "Owner" },
-        text,
-        entities: [{ type: "bot_command", offset: 0, length: command.length }],
-      },
-    });
-  }
-
   private send(res: ServerResponse, status: number, body: unknown): void {
     res.writeHead(status, { "Content-Type": "application/json" });
     res.end(JSON.stringify(body));
@@ -101,8 +96,9 @@ export class StandIn {
     const url = new URL(req.url ?? "/", "http://stand-in");
     const path = url.pathname;
     this.requests.push(`${req.method} ${path}`);
-    let text = "";
-    for await (const chunk of req) text += String(chunk);
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const raw = Buffer.concat(chunks), text = raw.toString("utf-8");
 
     // As the Solana network: enough to answer what it is, and that it isn't a local copy.
     if (path === "/" && text.includes('"getVersion"')) return this.send(res, 200, { jsonrpc: "2.0", id: 1, result: { "solana-core": "3.0.0" } });
@@ -146,8 +142,12 @@ export class StandIn {
     if (["/authorizations", "/accounts/all", "/snapTrade/login"].includes(path) || path.endsWith("/positions/all")) return this.snapTrade(path, res);
     if (path.startsWith("/oauth2/") || path.startsWith("/api/v1.0/accounts/")) return this.moomoo(path, res);
 
-    const bot = /^\/bot([^/]+)\/(\w+)$/.exec(path);
-    if (bot) return this.telegram(bot[1]!, bot[2]!, JSON.parse(text || "{}") as Record<string, unknown>, res);
+    if (path === "/push/browser") {
+      if (this.unsubscribed) return this.send(res, 410, {});
+      if (this.down.push || !/^vapid t=.+, k=.+/.test(req.headers.authorization ?? "")) return this.send(res, 503, {});
+      this.messages.push({ text: this.browser.read(raw) });
+      return this.send(res, 201, {});
+    }
 
     this.send(res, 404, { error: `the stand-in has no ${path}` });
   }
@@ -179,45 +179,4 @@ export class StandIn {
       d: this.positions.map((p) => ({ position_side: "LONG", code: `US.${p.symbol}`, security_type: "STOCK", qty: String(p.units), currency: "USD" })),
     });
   }
-
-  private async telegram(token: string, method: string, body: Record<string, unknown>, res: ServerResponse): Promise<void> {
-    if (this.down.telegram) return this.send(res, 502, { ok: false, error_code: 502, description: "Bad Gateway" });
-    if (token !== this.telegramToken) return this.send(res, 401, { ok: false, error_code: 401, description: "Unauthorized" });
-
-    if (method === "getMe") {
-      return this.send(res, 200, { ok: true, result: { id: 1, is_bot: true, first_name: "Afterbell", username: "gapguard_stand_in_bot" } });
-    }
-    if (method === "getUpdates") {
-      const offset = Number(body.offset ?? 0);
-      for (let i = 0; i < 20 && !this.updates.some((u) => (u.update_id as number) >= offset); i++) await new Promise((r) => setTimeout(r, 50));
-      return this.send(res, 200, { ok: true, result: this.updates.filter((u) => (u.update_id as number) >= offset) });
-    }
-    if (method === "sendMessage" && this.blocked) return this.send(res, 403, { ok: false, error_code: 403, description: "Forbidden: bot was blocked by the user" });
-    if (method === "sendMessage") {
-      const text = String(body.text);
-      const markdown = body.parse_mode === "Markdown";
-      const problem = text.length > 4096 ? "message is too long" : markdown ? markdownProblem(text) : null;
-      if (problem) {
-        this.refused.push(text);
-        return this.send(res, 400, { ok: false, error_code: 400, description: `Bad Request: ${problem}` });
-      }
-      this.messages.push({ chatId: String(body.chat_id), text, markdown });
-      return this.send(res, 200, { ok: true, result: { message_id: this.messages.length, date: 0, chat: { id: body.chat_id, type: "private" }, text } });
-    }
-    this.send(res, 200, { ok: true, result: true });
-  }
-}
-
-/** Telegram refuses a whole message if a legacy-Markdown mark in it is never closed. */
-export function markdownProblem(text: string): string | null {
-  for (let i = 0; i < text.length; i++) {
-    const mark = text[i]!;
-    if (mark === "\\" && "_*`[".includes(text[i + 1] ?? " ")) i++;
-    else if ("_*`".includes(mark)) {
-      const end = text.indexOf(mark, i + 1);
-      if (end === -1) return `can't parse entities: can't find end of the entity starting at offset ${i}`;
-      i = end;
-    }
-  }
-  return null;
 }

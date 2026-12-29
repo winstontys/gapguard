@@ -5,7 +5,7 @@ import { markNoticed, wasNoticed } from "./notices.js";
 import { hedgePnlAt } from "./reconcileMath.js";
 import { reconcile } from "./reconcile.js";
 import { notifyUser } from "../alerts.js";
-import { formatReconciliation, pct, usd } from "../telegram/format.js";
+import { formatReconciliation, pct, usd } from "../format.js";
 import { logger } from "../logger.js";
 import { health } from "../ops/health.js";
 import type { SettingsStore } from "../settings.js";
@@ -56,7 +56,7 @@ export function createGapMonitor(settingsStore: SettingsStore, deps: MonitorDeps
         ].join("\n"),
         notice
       );
-      // Not counted as sent until it is, so an alert lost to a Telegram outage goes out on a later check.
+      // Not counted as sent until it is, so an alert lost to an outage goes out on a later check.
       if (delivered) markNoticed(reopenTs, notice);
     }
   }

@@ -14,7 +14,7 @@ import { getGapReading, getPriceReading, getTrackedPrice } from "../market/gap.j
 import { getLivePrice } from "../market/priceFeed.js";
 import { reconcile, type Reconciliation } from "../market/reconcile.js";
 import { hedgePnlAt } from "../market/reconcileMath.js";
-import {
+import { hasHedgedFrom,
   addHolding,
   getDb,
   HoldingError,
@@ -27,7 +27,9 @@ import {
   removeHolding,
 } from "../portfolio/db.js";
 import { recordHedge } from "../hedge/executor.js";
+import { agreedToRisks } from "../users/risks.js";
 import { RiskLimitError } from "../hedge/riskLimits.js";
+import { listStuckLoans } from "../hedge/openShorts.js";
 import { getProposal } from "../protection/proposals.js";
 import { hedgeAddresses, hedgeWalletMode, readHedgeAccounts } from "../hedge/wallets.js";
 import {
@@ -45,7 +47,7 @@ import { SnapTradeError } from "../brokerage/snaptrade.js";
 import { readLiquidationRisk, trackedXStocks } from "../hedge/safety.js";
 import type { LiquidationRisk } from "../hedge/liquidation.js";
 import { currentUserId, OWNER_ID, runAsUser } from "../users/context.js";
-import { OutcomeUnknownError } from "../hedge/journal.js";
+import { hedgesEnded, OutcomeUnknownError } from "../hedge/journal.js";
 import { TxRejectedError } from "../wallet/send.js";
 import { redact } from "../redact.js";
 import { BusyError } from "../users/password.js";
@@ -62,7 +64,7 @@ import { listSupportedUnderlyingTickers, resolveXStockFor } from "../xstocks/und
 import { getRawTokenBalance, getSolBalance } from "../wallet/balances.js";
 import { handleWalletRoute } from "./walletRoutes.js";
 import { WalletAddressError, WalletBalanceError } from "../wallet/userWallet.js";
-import { telegramChatOf, telegramEnabled } from "../telegram/bot.js";
+import { addDevice, confirmTest, notificationsView, notificationsWork, removeDevice, sendTest } from "../notify/devices.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -72,6 +74,8 @@ interface ShortPositionView {
   ticker: string;
   qty: number;
   usd: number | null;
+  /** Borrowed but never sold, so it protects nothing. */
+  stuck?: boolean;
   pnlUsd?: number;
   /** Average price the hedges still open were opened at, and the price now. */
   openPrice?: number;
@@ -152,19 +156,25 @@ async function shortsView(): Promise<{
   ltv?: number;
   liquidationLtv?: number;
   risk?: LiquidationRisk | null;
+  /** Security left at the lender with no loan behind it, and the stock to name when taking it back. */
+  securityUsd?: number;
+  securityTicker?: string;
   positions: ShortPositionView[];
   error?: string;
 }> {
   try {
     if (isLiveMode) {
       const xstocks = trackedXStocks();
-      const accounts = (await readHedgeAccounts(xstocks.map((x) => x.mint))).map((a) => a.account);
+      const read = await readHedgeAccounts(xstocks.map((x) => x.mint));
+      const accounts = read.map((a) => a.account);
+      const idle = read.filter((a) => a.account.debtUsd <= 0.01 && hasHedgedFrom(a.address)).reduce((sum, a) => sum + a.account.collateralUsd, 0);
       const positions: ShortPositionView[] = [];
+      const stuck = new Set((await listStuckLoans()).map((s) => s.xstockTicker));
       for (const xstock of xstocks) {
         const qty = accounts.reduce((sum, a) => sum + (a.debts.get(xstock.mint) ?? 0), 0);
         if (!qty) continue;
         const price = (await getLivePrice(xstock.mint))?.token.usd ?? null;
-        positions.push({ ticker: xstock.ticker, qty, usd: price === null ? null : qty * price });
+        positions.push({ ticker: xstock.ticker, qty, usd: price === null ? null : qty * price, ...(stuck.has(xstock.ticker) ? { stuck: true } : {}) });
       }
       // Each wallet has its own loan. The one closest to being liquidated is the one to show.
       const closest = [...accounts].sort((a, b) => b.ltv / (b.liquidationLtv || 1) - a.ltv / (a.liquidationLtv || 1))[0];
@@ -175,6 +185,7 @@ async function shortsView(): Promise<{
         ltv: closest?.ltv,
         liquidationLtv: closest?.liquidationLtv,
         risk: closest ? await readLiquidationRisk(closest) : null,
+        ...(idle > 1 ? { securityUsd: idle, securityTicker: listLedger().at(-1)?.xstockTicker } : {}),
         positions,
       };
     }
@@ -205,8 +216,27 @@ async function shortsView(): Promise<{
     }
     return { kind: "simulated", positions };
   } catch (err) {
+    logger.warn({ err }, "open hedges can't be read");
     return { kind: isLiveMode ? "live" : "simulated", positions: [], error: errMessage(err) };
   }
+}
+
+type LiveViews = [Awaited<ReturnType<typeof shortsView>>, Awaited<ReturnType<typeof walletView>>];
+const LIVE_VIEW_MS = 25_000;
+const liveViews = new Map<number, { at: number; hedges: number; views: Promise<LiveViews> }>();
+
+/** The loan and the wallet's balance. In live mode both come from Solana, so an open page reads them again only now and then, or after a hedge or a press. */
+function moneyViews(): Promise<LiveViews> {
+  const read = (): Promise<LiveViews> => Promise.all([shortsView(), walletView()]);
+  if (!isLiveMode) return read();
+  const userId = currentUserId();
+  const known = liveViews.get(userId);
+  if (known && Date.now() - known.at < LIVE_VIEW_MS && known.hedges === hedgesEnded()) return known.views;
+  const entry = { at: Date.now(), hedges: hedgesEnded(), views: read() };
+  liveViews.set(userId, entry);
+  const forget = () => liveViews.get(userId) === entry && liveViews.delete(userId);
+  entry.views.then(([shorts, wallet]) => (shorts.error || (!wallet && hedgeAddresses().length > 0)) && forget(), forget);
+  return entry.views;
 }
 
 async function buildState(settingsStore: SettingsStore, protection: Protection): Promise<unknown> {
@@ -237,13 +267,15 @@ async function buildState(settingsStore: SettingsStore, protection: Protection):
     })
   );
 
-  const [shorts, wallet] = await Promise.all([shortsView(), walletView()]);
+  const [shorts, wallet] = await moneyViews();
 
   return {
     mode: config.RUN_MODE,
     live: isLiveMode,
     walletMode: hedgeWalletMode(),
-    telegram: telegramEnabled && telegramChatOf(currentUserId()) !== null,
+    /** What has to be in place before a real hedge. */
+    ready: isLiveMode ? { wallet: hedgeWalletMode() !== "none", risks: config.TEST_WALLET || agreedToRisks(), notifications: config.TEST_WALLET || notificationsWork(currentUserId()) } : null,
+    notifications: notificationsView(currentUserId()),
     account: accountView(),
     market: {
       isOpen: market.isOpen,
@@ -293,6 +325,11 @@ const PAGES: Record<string, { file: string; type: string }> = {
   "GET /account.js": { file: "account.js", type: "text/javascript" },
   "GET /welcome": { file: "welcome.html", type: "text/html" },
   "GET /welcome.js": { file: "welcome.js", type: "text/javascript" },
+  "GET /sw.js": { file: "sw.js", type: "text/javascript" },
+  "GET /manifest.webmanifest": { file: "manifest.webmanifest", type: "application/manifest+json" },
+  "GET /icon-180.png": { file: "icon-180.png", type: "image/png" },
+  "GET /icon-192.png": { file: "icon-192.png", type: "image/png" },
+  "GET /icon-512.png": { file: "icon-512.png", type: "image/png" },
   "GET /login": { file: "login.html", type: "text/html" },
   "GET /login.js": { file: "login.js", type: "text/javascript" },
   "GET /style.css": { file: "style.css", type: "text/css" },
@@ -303,7 +340,10 @@ const PAGES: Record<string, { file: string; type: string }> = {
 /** These hold no personal data, and are what someone needs in order to sign in. */
 const SIGN_IN_PAGES = new Set(["GET /login", "GET /login.js"]);
 /** The same for everyone, signed in or not: the introduction and the look. */
-const OPEN_PAGES = new Set(["GET /welcome", "GET /welcome.js", ...Object.keys(PAGES).filter((route) => /\.(css|woff2)$/.test(route))]);
+/** The introduction says different things about money on a copy that uses it. */
+const forRealMoney = (html: string) => html.replaceAll('data-when="live" hidden', 'data-when="live"').replaceAll('data-when="practice"', 'data-when="practice" hidden');
+
+const OPEN_PAGES = new Set(["GET /welcome", "GET /welcome.js", "GET /sw.js", ...Object.keys(PAGES).filter((route) => /\.(css|woff2|png|webmanifest)$/.test(route))]);
 /** Says only that this browser has been past the introduction. */
 const WELCOMED_COOKIE = "gapguard-welcomed=1";
 
@@ -317,7 +357,10 @@ function isNewHere(req: IncomingMessage, url: URL): boolean {
 const perUser = new RateLimit(240, 60_000);
 /** Each of these makes requests to someone else's service. */
 const outside = new RateLimit(20, 10 * 60_000);
-const OUTSIDE_ROUTES = new Set(["/api/brokerage/sync", "/api/brokerage/connect", "/api/wallet/balance", "/api/account/telegram", "/api/account/telegram/test"]);
+/** Stopping, closing and answering the wallet must work even when open pages have used up the other limit. */
+const urgent = new RateLimit(240, 60_000);
+const URGENT_ROUTES = new Set(["/api/pause", "/api/unwind", "/api/proposals/approve", "/api/wallet/approval", "/api/wallet/approval/answer", "/api/wallet/approval/decline"]);
+const OUTSIDE_ROUTES = new Set(["/api/brokerage/sync", "/api/brokerage/connect", "/api/wallet/balance", "/api/notifications/test"]);
 
 /** Linking a wallet, or giving Afterbell its own way into one. Taking that away again never needs a password. */
 const WALLET_ROUTES_CONFIRMED = new Set(["/api/wallet/prove/finish", "/api/wallet/risks/agree", "/api/wallet/limited/create", "/api/wallet/limited/resume"]);
@@ -338,6 +381,7 @@ const CONTENT_SECURITY_POLICY = [
   "font-src 'self'",
   "img-src 'self' data:",
   "connect-src 'self'",
+  "manifest-src 'self'",
   "base-uri 'none'",
   "form-action 'self'",
   "frame-ancestors 'none'",
@@ -462,6 +506,23 @@ async function handleApi(
     return { maxUsdPerHedge, maxDailyUsd, maxOpenUsd: openLimitUsd(saved), gapAlertThresholdPct };
   }
 
+  if (url.pathname.startsWith("/api/notifications/")) {
+    const userId = currentUserId();
+    switch (url.pathname) {
+      case "/api/notifications/on":
+        return addDevice(userId, body.subscription, session?.token ?? null);
+      case "/api/notifications/test":
+        await sendTest(userId, body.endpoint);
+        return { sent: true };
+      case "/api/notifications/seen":
+        confirmTest(userId, body.endpoint);
+        return { works: true };
+      case "/api/notifications/off":
+        removeDevice(userId, body.endpoint);
+        return { off: true };
+    }
+  }
+
   if (url.pathname === "/api/pause") {
     const paused = Boolean(body.paused);
     // Stopping is always one press. Starting again lets hedges run.
@@ -487,7 +548,7 @@ async function finishMoomoo(url: URL, res: ServerResponse): Promise<void> {
 }
 
 /**
- * The dashboard: the same state and actions as the Telegram bot. A one-person copy binds to 127.0.0.1
+ * The dashboard. A one-person copy binds to 127.0.0.1
  * and answers only this computer, as its owner, who signs in first if REQUIRE_SIGN_IN is on. With HOSTED on it answers everyone at PUBLIC_URL, and
  * a session decides whose data they get.
  */
@@ -506,9 +567,10 @@ export function startWebServer(settingsStore: SettingsStore, protection: () => P
       if (route === "GET /" && !session && isNewHere(req, url)) return redirect(res, "/welcome");
       if (signInRequired && !session && !SIGN_IN_PAGES.has(route) && !OPEN_PAGES.has(route)) return redirect(res, "/login");
       if (!signInRequired && SIGN_IN_PAGES.has(route)) return redirect(res, "/");
-      const font = page.type.startsWith("font/");
-      res.writeHead(200, { "Content-Type": font ? page.type : `${page.type}; charset=utf-8`, "Cache-Control": font ? "max-age=604800" : "no-cache" });
-      res.end(readFileSync(join(__dirname, page.file)));
+      const fixed = /^(font|image)\//.test(page.type);
+      res.writeHead(200, { "Content-Type": fixed ? page.type : `${page.type}; charset=utf-8`, "Cache-Control": fixed ? "max-age=604800" : "no-cache" });
+      const file = readFileSync(join(__dirname, page.file));
+      res.end(isLiveMode && page.file === "welcome.html" ? forRealMoney(file.toString()) : file);
       return;
     }
 
@@ -528,13 +590,13 @@ export function startWebServer(settingsStore: SettingsStore, protection: () => P
       throw new RequestError("Sign in first.", 401);
     }
     const userId = session?.userId ?? OWNER_ID;
-    if (config.HOSTED && (!perUser.allow(String(userId)) || (OUTSIDE_ROUTES.has(url.pathname) && !outside.allow(`${userId} ${url.pathname}`)))) {
+    if (config.HOSTED && (!(URGENT_ROUTES.has(url.pathname) ? urgent : perUser).allow(String(userId)) || (OUTSIDE_ROUTES.has(url.pathname) && !outside.allow(`${userId} ${url.pathname}`)))) {
       throw new RequestError("Too many requests. Wait a minute and try again.", 429);
     }
 
     await runAsUser(userId, async () => {
       if (route === `GET ${MOOMOO_CALLBACK_PATH}`) return finishMoomoo(url, res);
-      const result = await handleApi(req, res, url, settingsStore, protection, session);
+      const result = await handleApi(req, res, url, settingsStore, protection, session).finally(() => req.method === "POST" && liveViews.delete(userId));
       if (result === undefined) return json(res, 404, { error: "no such route" });
       json(res, 200, result);
     });

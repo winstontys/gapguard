@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
-import { config } from "../config.js";
+import { config, isLiveMode } from "../config.js";
 import { logger } from "../logger.js";
 import type { PricePoint } from "../market/reconcileMath.js";
 import { currentUserId } from "../users/context.js";
@@ -234,6 +234,8 @@ export interface OpenedLoan {
   left: bigint;
   /** Everything borrowed since nothing was owed, which is what the interest was charged on. */
   borrowed: bigint;
+  /** When the first of it was borrowed. */
+  since: number;
 }
 
 /**
@@ -243,19 +245,19 @@ export interface OpenedLoan {
 export function listOpenedLoans(walletAddress: string): Map<string, OpenedLoan> {
   const steps = getDb()
     .prepare(
-      `SELECT h.xstock_ticker AS ticker, s.step, s.data FROM hedge_steps s JOIN hedge_ledger h ON h.id = s.hedge_id
+      `SELECT h.xstock_ticker AS ticker, s.step, s.data, s.started_ts AS ts FROM hedge_steps s JOIN hedge_ledger h ON h.id = s.hedge_id
        WHERE h.user_id = ? AND h.wallet_address = ?
          AND ((s.step = 'borrow' AND s.status IN ('sent', 'confirmed')) OR (s.step = 'repay' AND s.status = 'confirmed'))
        ORDER BY s.id`
     )
-    .all(currentUserId(), walletAddress) as { ticker: string; step: string; data: string }[];
+    .all(currentUserId(), walletAddress) as { ticker: string; step: string; data: string; ts: number }[];
   const loans = new Map<string, OpenedLoan>();
-  for (const { ticker, step, data } of steps) {
+  for (const { ticker, step, data, ts } of steps) {
     const { qtyBase = "0", closeAll } = JSON.parse(data) as HedgeStepData;
-    const loan = loans.get(ticker) ?? { left: 0n, borrowed: 0n };
+    const loan = loans.get(ticker) ?? { left: 0n, borrowed: 0n, since: ts };
     const qty = BigInt(qtyBase);
     const left = step === "borrow" ? loan.left + qty : closeAll ? 0n : loan.left - qty;
-    if (left > LOAN_DUST) loans.set(ticker, { left, borrowed: step === "borrow" ? loan.borrowed + qty : loan.borrowed });
+    if (left > LOAN_DUST) loans.set(ticker, { left, borrowed: step === "borrow" ? loan.borrowed + qty : loan.borrowed, since: loan.since });
     else loans.delete(ticker);
   }
   return loans;
@@ -271,6 +273,9 @@ export function hasHedgedFrom(walletAddress: string): boolean {
     .get(currentUserId(), walletAddress);
   return found !== undefined;
 }
+
+/** Practice hedges and real ones are separate books. A copy switched from one to the other must not close, count or limit by the other's. */
+const DONE = isLiveMode ? "status = 'confirmed'" : "status = 'dry-run'";
 
 // A hedge that failed after its borrow went out still owes that money, so it counts towards the limits.
 const FAILED_AFTER_BORROWING = `(status = 'failed' AND EXISTS (
@@ -292,14 +297,36 @@ export function listHalfFinishedHedges(): { xstockTicker: string; priceUsd: numb
     .all({ userId: currentUserId() }) as { xstockTicker: string; priceUsd: number }[];
 }
 
-/** Sum of confirmed, in-progress (or dry-run, so caps still mean something in demo mode) hedge USD notional in the trailing `windowMs`. */
+/** What the limits count: also what is still running, because it may have borrowed. */
+const COUNTS = isLiveMode ? `(status IN ('pending', 'confirmed') OR ${FAILED_AFTER_BORROWING})` : DONE;
+
+/**
+ * Whether xStock in the wallet can be Afterbell's own leftover on this stock, from a hedge that stopped halfway, and at what
+ * price it was bought back, if it was. Anything else in there is the user's and isn't ours to spend.
+ */
+export function leftoverStock(xstockTicker: string): { qty: bigint; boughtAt: number | null } | null {
+  const step = getDb()
+    .prepare(
+      `SELECT s.step, s.data FROM hedge_steps s JOIN hedge_ledger h ON h.id = s.hedge_id
+       WHERE h.user_id = @userId AND h.xstock_ticker = @ticker AND h.status IN ('failed', 'pending')
+         AND s.step IN ('borrow', 'buyback') AND s.status IN ('sent', 'confirmed')
+         AND h.id > (SELECT COALESCE(MAX(id), 0) FROM hedge_ledger WHERE user_id = @userId AND xstock_ticker = @ticker AND status = 'confirmed')
+       ORDER BY s.id DESC LIMIT 1`
+    )
+    .get({ userId: currentUserId(), ticker: xstockTicker }) as { step: string; data: string } | undefined;
+  if (!step) return null;
+  const data = JSON.parse(step.data) as HedgeStepData;
+  return { qty: BigInt(data.qtyBase ?? "0"), boughtAt: step.step === "buyback" ? (data.priceUsd ?? null) : null };
+}
+
+/** Sum of finished and in-progress hedge USD notional in the trailing `windowMs`. */
 export function getRollingHedgeUsd(windowMs: number, now = Date.now()): number {
   const db = getDb();
   const row = db
     .prepare(
       `SELECT COALESCE(SUM(usd_amount), 0) AS total
        FROM hedge_ledger
-       WHERE user_id = ? AND side = 'open' AND (status IN ('pending', 'confirmed', 'dry-run') OR ${FAILED_AFTER_BORROWING}) AND ts >= ?`
+       WHERE user_id = ? AND side = 'open' AND ${COUNTS} AND ts >= ?`
     )
     .get(currentUserId(), now - windowMs) as { total: number };
   return row.total;
@@ -308,7 +335,7 @@ export function getRollingHedgeUsd(windowMs: number, now = Date.now()): number {
 export function getLastHedgeTs(): number | null {
   const db = getDb();
   const row = db
-    .prepare(`SELECT MAX(ts) AS lastTs FROM hedge_ledger WHERE user_id = ? AND (status IN ('pending', 'confirmed', 'dry-run') OR ${FAILED_AFTER_BORROWING})`)
+    .prepare(`SELECT MAX(ts) AS lastTs FROM hedge_ledger WHERE user_id = ? AND ${COUNTS}`)
     .get(currentUserId()) as { lastTs: number | null };
   return row.lastTs;
 }
@@ -329,7 +356,7 @@ export function listHedgeFillsBetween(xstockTicker: string, fromTs: number, toTs
     .prepare(
       `SELECT ts, side, usd_amount AS usdAmount, price_usd AS priceUsd, status, triggered_by AS triggeredBy
        FROM hedge_ledger
-       WHERE user_id = ? AND xstock_ticker = ? AND status IN ('confirmed', 'dry-run') AND ts >= ? AND ts < ?
+       WHERE user_id = ? AND xstock_ticker = ? AND ${DONE} AND ts >= ? AND ts < ?
        ORDER BY ts ASC, id ASC`
     )
     .all(currentUserId(), xstockTicker, fromTs, toTs) as HedgeFill[];
@@ -380,7 +407,7 @@ export function listLedger(): LedgerRow[] {
 export function listHedgedTickers(): string[] {
   const db = getDb();
   const rows = db
-    .prepare(`SELECT DISTINCT xstock_ticker AS ticker FROM hedge_ledger WHERE user_id = ? AND status IN ('confirmed', 'dry-run')`)
+    .prepare(`SELECT DISTINCT xstock_ticker AS ticker FROM hedge_ledger WHERE user_id = ? AND ${DONE}`)
     .all(currentUserId()) as { ticker: string }[];
   return rows.map((r) => r.ticker);
 }

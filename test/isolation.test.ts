@@ -16,8 +16,6 @@ const { port } = await vi.hoisted(async () => {
     ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
     SOLANA_RPC_URL: "http://127.0.0.1:1",
     SOLANA_WS_URL: "ws://127.0.0.1:1",
-    TELEGRAM_BOT_TOKEN: "",
-    TELEGRAM_OWNER_CHAT_ID: "",
     WALLET_PRIVATE_KEY: "",
     WALLET_KEYPAIR_PATH: "",
     SNAPTRADE_CLIENT_ID: "owner-key",
@@ -123,7 +121,7 @@ describe("without signing in", () => {
   it("nothing answers but the introduction, the sign-in page and the health check", async () => {
     const visitor = browser();
     for (const path of ["/api/state", "/api/report", "/api/trades", "/api/session", "/api/alerts", "/api/nothing"]) expect((await visitor.get(path)).status, path).toBe(401);
-    for (const path of ["hedge", "unwind", "holdings", "holdings/remove", "brokerage/connect", "brokerage/moomoo/disconnect", "brokerage/sync", "wallet/balance", "permission", "proposals/approve", "proposals/decline", "limits", "pause", "auth/logout", "auth/confirm", "account/password", "account/two-factor/start", "account/two-factor/stop", "account/telegram", "account/telegram/test", "account/delete"]) {
+    for (const path of ["hedge", "unwind", "holdings", "holdings/remove", "brokerage/connect", "brokerage/moomoo/disconnect", "brokerage/sync", "wallet/balance", "permission", "proposals/approve", "proposals/decline", "limits", "pause", "auth/logout", "auth/confirm", "account/password", "account/two-factor/start", "account/two-factor/stop", "notifications/on", "notifications/test", "notifications/seen", "notifications/off", "account/delete"]) {
       expect((await visitor.post(`/api/${path}`)).status, path).toBe(401);
     }
     for (const path of ["/app.js", "/account.js", "/wallet.js", "/api/brokerage/moomoo/callback?code=x&state=y"]) {
@@ -241,7 +239,7 @@ describe("two people on one copy", () => {
   });
 
   it("read only their own alerts", async () => {
-    await runAsUser(anaId, () => notifyUser("*Only for Ana*\n/hedge TSLA 5"));
+    await runAsUser(anaId, () => notifyUser("*Only for Ana*"));
     expect((await ana.get("/api/alerts")).body.map((a: any) => a.text)).toEqual(["Only for Ana"]);
     expect((await ben.get("/api/alerts")).body).toEqual([]);
   });
@@ -335,7 +333,6 @@ describe("what the server refuses", () => {
       ["/api/account/password", { password: "another password entirely" }],
       ["/api/account/two-factor/start", {}],
       ["/api/account/two-factor/stop", {}],
-      ["/api/account/telegram", {}],
       ["/api/account/delete", {}],
     ] as const) {
       expect(await ana.post(path, body), path).toMatchObject({ status: 403, body: { confirm: true, needsCode: false } });
@@ -459,7 +456,7 @@ describe("accounts over the web", () => {
   it("deleting an account removes everything of theirs and nothing of anyone else's", async () => {
     expect((await owner.post("/api/auth/confirm", { password: OWNER.password })).status).toBe(200);
     expect((await owner.post("/api/account/delete")).status).toBe(400);
-    const tables = ["sessions", "secrets", "alerts", "settings_overrides", "holdings", "brokerage_accounts", "hedge_ledger", "hedge_proposals", "one_time_codes", "sent_notices", "user_wallets", "limited_wallets"];
+    const tables = ["sessions", "secrets", "alerts", "settings_overrides", "holdings", "brokerage_accounts", "hedge_ledger", "hedge_proposals", "one_time_codes", "sent_notices", "user_wallets", "push_devices", "limited_wallets"];
     const rows = (id: number) => tables.map((t) => getDb().prepare(`SELECT COUNT(*) FROM ${t} WHERE user_id = ?`).pluck().get(id) as number);
     const before = rows(anaId);
     // The only record of a wallet that may hold money stays.

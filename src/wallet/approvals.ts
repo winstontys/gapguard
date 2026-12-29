@@ -13,7 +13,7 @@ import { isSignedBy } from "./signature.js";
  */
 
 /** Solana forgets a transaction after about a minute, and what is signed still has to be sent. */
-const ANSWER_WITHIN_MS = 50_000;
+const ANSWER_WITHIN_MS = 35_000;
 /** The dashboard asks every couple of seconds, but a tab in the background is slowed to once a minute. */
 const PAGE_SEEN_WITHIN_MS = 65_000;
 /** Phantom and Solflare may add these to protect the user. They check balances and stop the transaction, and can open small accounts that the user pays the deposit for. */
@@ -96,6 +96,11 @@ function find(id: unknown): Pending {
   const p = pending.get(currentUserId());
   if (!p || p.id !== id) throw new ApprovalError("that request is over, so nothing was sent");
   return p;
+}
+
+/** Nothing has been sent for these yet, so Afterbell can stop without leaving anything half done. */
+export function dropApprovals(): void {
+  for (const p of [...pending.values()]) p.settle(new ApprovalError("Afterbell is restarting, so nothing was sent. Try again in a minute"));
 }
 
 export function declineApproval(id: unknown): void {

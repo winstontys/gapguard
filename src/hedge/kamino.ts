@@ -33,6 +33,7 @@ const MARKET_REFRESH_MS = 15_000;
 
 let marketPromise: Promise<KaminoMarket> | null = null;
 let lastRefreshTs = 0;
+let refreshing: Promise<void> | null = null;
 
 /** Kamino's xStocks lending market, loaded once and refreshed at most every MARKET_REFRESH_MS. */
 async function getMarket(): Promise<KaminoMarket> {
@@ -48,8 +49,12 @@ async function getMarket(): Promise<KaminoMarket> {
     });
   const market = await marketPromise;
   if (Date.now() - lastRefreshTs > MARKET_REFRESH_MS) {
-    await market.refreshAll();
-    lastRefreshTs = Date.now();
+    // Several users' checks come at once, and one reload is enough for all of them.
+    refreshing ??= market
+      .refreshAll()
+      .then(() => void (lastRefreshTs = Date.now()))
+      .finally(() => (refreshing = null));
+    await refreshing;
   }
   return market;
 }

@@ -194,7 +194,9 @@
     }, "This wallet is confirmed as yours.");
   }
 
-  /** Goes with RISKS_VERSION in src/users/risks.ts: raise that when the meaning changes. */
+  /** The same as in src/users/risks.ts: raise both when the meaning changes. */
+  const RISKS_VERSION = 1;
+  page.readRisks = readRisks;
   function readRisks() {
     page.ask(`<h2 id="dialogTitle">Before you use real money</h2>
       <ul>
@@ -208,7 +210,7 @@
       <p>For now, at most ${usd(hedging.mostOpenUsd)} can be hedged at once.</p>
       <label class="tick"><input type="checkbox" required> I understand these risks, I can afford to lose this money, and I'm allowed to use these tokens where I live.</label>
       <div class="choices"><button class="main" value="yes">I accept the risks</button><button class="quiet" value="" formnovalidate>Cancel</button></div>`,
-      () => run(() => page.api("/api/wallet/risks/agree", { agreed: true }), "Saved. Your wallet can now pay for hedges, one approval at a time."));
+      () => run(() => page.api("/api/wallet/risks/agree", { agreed: true, version: RISKS_VERSION }), "Saved. Your wallet can now pay for hedges, one approval at a time."));
   }
 
   /** Asks the server whether something is waiting for the wallet, and puts it in front of the user. */
@@ -352,7 +354,10 @@
       ];
     }
     const active = hedging.limited.find((w) => w.status === "active");
-    const out = [];
+    const out = hedging.notified ? [] : [
+      p("Turn on notifications before you hedge, so that a warning can reach you when this page is closed. A wallet app's own browser can't show them: use Afterbell in Chrome, Edge, Firefox or Safari, on any device."),
+      el("div", { className: "actions" }, button("Turn on notifications", page.turnOnNotifications, true)),
+    ];
     const holds = (w) => `${usd(w.usdc)} USDC and ${w.sol.toFixed(3)} SOL of yours, plus ${usd(w.securityUsd)} as security at Kamino`;
     for (const w of hedging.limited) {
       const on = w.status === "active", unfinished = w.status === "creating";
@@ -381,6 +386,7 @@
       const started = hedging.limited.some((w) => w.status === "creating");
       out.unshift(
         p(`${current.wallet.name} pays for your hedges and asks you each time: once to open one, and once more to close it.`),
+        p("Before your first hedge, this wallet needs two things on the Solana network: USDC, about 4 to 6 times the size of the hedge, and about 0.05 SOL for network costs. A $50 hedge needs $200 to $300. You can send both from an exchange or another wallet to the address above. Choose the Solana network, because money sent on another one can be lost."),
         p("A hedge stays open until you approve closing it. Have this page open just before the market closes, and again when it reopens, so your wallet can ask.", true),
         location.protocol === "https:" ? p(`On your phone, open ${location.host} in the browser inside your wallet's own app, and sign in there.`, true) : null,
         hedging.separateAvailable ? null : p("Afterbell can't act on its own with real money yet. That needs a separate wallet, which is still being tested.", true));
@@ -469,11 +475,11 @@
   function choose() {
     const rows = WALLETS.map(({ name, site }) => `<li class="plain"><div><b>${name}</b><div class="soft small">${found.has(name) ? "Found in this browser" : "Not found in this browser"}</div></div><div></div>
       <div class="right act">${found.has(name) ? `<button type="button" class="main" data-wallet="${name}">Connect</button>` : `<a href="${site}" target="_blank" rel="noreferrer">Get ${name}</a>`}</div></li>`).join("");
-    const other = location.hostname === "localhost" ? "" : ` If it still doesn't show, open Afterbell at <a href="http://localhost:${Number(location.port)}/">localhost:${Number(location.port)}</a> instead.`;
+    const other = location.hostname !== "127.0.0.1" ? "" : ` If it still doesn't show, open Afterbell at <a href="http://localhost:${Number(location.port)}/">localhost:${Number(location.port)}</a> instead.`;
     page.ask(`<h2 id="dialogTitle">Connect your wallet</h2>
       <p>Your wallet asks you to approve. Afterbell only gets your address, and looks up its balance on a public Solana server.</p>
       <ul class="list" style="margin-top:16px">${rows}</ul>
-      ${found.size === WALLETS.length ? "" : `<p class="small soft">Just installed one? Reload this page.${other}</p>`}
+      ${found.size === WALLETS.length ? "" : `<p class="small soft">Just installed one? Reload this page.${other}</p>${location.protocol === "https:" ? `<p class="small"><b>On a phone,</b> open your wallet's own app, find the browser inside it, go to ${page.esc(location.host)} and sign in there.</p>` : ""}`}
       <p class="small soft">Never type your recovery phrase or private key into any website, including this one.</p>
       <div class="choices"><button class="quiet" value="">Cancel</button></div>`, () => {});
   }

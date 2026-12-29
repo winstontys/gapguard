@@ -1,3 +1,4 @@
+import { createECDH } from "node:crypto";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 const keys = vi.hoisted(() => {
@@ -12,7 +13,6 @@ const keys = vi.hoisted(() => {
     SOLANA_WS_URL: "ws://127.0.0.1:1",
     WALLET_PRIVATE_KEY: "",
     WALLET_KEYPAIR_PATH: "",
-    TELEGRAM_BOT_TOKEN: "",
     SNAPTRADE_CLIENT_ID: "CID",
     SNAPTRADE_CONSUMER_KEY: "SECRET",
     SNAPTRADE_PLAN: "commercial",
@@ -25,9 +25,10 @@ const keys = vi.hoisted(() => {
   return made;
 });
 
-import { listAlerts, notifyUser, plainText } from "../src/alerts.js";
+import { forgetAlert, listAlerts, notifyUser, plainText } from "../src/alerts.js";
 import { createConnectLink, forgetConnections } from "../src/brokerage/sync.js";
 import { signRequest } from "../src/brokerage/snaptrade.js";
+import { addDevice } from "../src/notify/devices.js";
 import { AwakeClock, PauseNotices } from "../src/ops/awake.js";
 import { watchedSince } from "../src/ops/watched.js";
 import { addHolding, getDb, insertHedge } from "../src/portfolio/db.js";
@@ -37,7 +38,7 @@ import { seal, unseal } from "../src/users/crypto.js";
 import { checkPassword, hashPassword } from "../src/users/password.js";
 import { assertSecretsReadable, deleteSecret, getSecret, setSecret } from "../src/users/secrets.js";
 import { base32, checkTwoFactor, codeAt, finishTwoFactor, hasTwoFactor, startTwoFactor } from "../src/users/totp.js";
-import { confirmSession, findUserByTelegram, issueCode, linkTelegram, readSession, redeemCode, resetPassword, setPassword, signUp, startSession, unlinkTelegram, checkLogin } from "../src/users/users.js";
+import { confirmSession, endSession, issueCode, readSession, redeemCode, resetPassword, setPassword, signUp, startSession, checkLogin } from "../src/users/users.js";
 import { clientAddress, visitorOf } from "../src/web/auth.js";
 import { checkRequest } from "../src/web/guard.js";
 import { RateLimit } from "../src/web/rateLimit.js";
@@ -45,6 +46,10 @@ import { RateLimit } from "../src/web/rateLimit.js";
 const DAY = 86_400_000;
 let made = 0;
 const newUser = () => signUp({ email: `u${++made}@example.com`, password: "a long test password", invite: issueCode("invite", null, DAY) });
+/** A browser's push subscription, as Chrome would describe it. */
+const pair = createECDH("prime256v1");
+pair.generateKeys();
+const browser = (id: string) => ({ endpoint: `https://fcm.googleapis.com/fcm/send/${id}`, keys: { p256dh: pair.getPublicKey("base64url"), auth: Buffer.alloc(16, 7).toString("base64url") } });
 afterAll(() => getDb().close());
 
 describe("since when a user's stocks are watched", () => {
@@ -182,14 +187,16 @@ describe("passwords", () => {
     const user = await newUser();
     const [here, there] = [startSession(user), startSession(user)];
     const link = issueCode("reset", user, DAY);
-    linkTelegram("77", issueCode("telegram", user, DAY));
-    const spare = issueCode("telegram", user, DAY);
+    const devices = () => getDb().prepare("SELECT endpoint FROM push_devices WHERE user_id = ?").pluck().all(user);
+    addDevice(user, browser("here"), here);
+    addDevice(user, browser("there"), there);
     await setPassword(user, "an entirely new password", here);
     expect(readSession(here)?.userId).toBe(user);
     expect(readSession(there)).toBeNull();
-    // Someone who got in may have linked their own chat.
-    expect(findUserByTelegram("77")).toBeUndefined();
-    expect(linkTelegram("77", spare)).toBeNull();
+    // Someone who got in may have turned notifications on in their own browser.
+    expect(devices()).toEqual([browser("here").endpoint]);
+    endSession(here);
+    expect(devices()).toEqual([]);
     await expect(resetPassword(link, "yet another password")).rejects.toThrow("already used");
   });
 });
@@ -245,8 +252,8 @@ describe("one-time codes", () => {
     expect(redeemCode("recovery", code, b)).toBeNull();
     expect(redeemCode("recovery", code, a)).toEqual({ userId: a });
     expect(redeemCode("recovery", code, a)).toBeNull();
-    const late = issueCode("telegram", a, 1000, now);
-    expect(redeemCode("telegram", late, undefined, now + 1001)).toBeNull();
+    const late = issueCode("reset", a, 1000, now);
+    expect(redeemCode("reset", late, undefined, now + 1001)).toBeNull();
   });
 });
 
@@ -278,116 +285,44 @@ describe("two-factor sign-in", () => {
   });
 });
 
-describe("Telegram", () => {
-  it("one chat serves one account, and a code links only its own", async () => {
-    const [a, b] = [await newUser(), await newUser()];
-    expect(linkTelegram("55", "wrong")).toBeNull();
-    linkTelegram("55", issueCode("telegram", a, DAY));
-    expect(findUserByTelegram("55")?.id).toBe(a);
-    linkTelegram("55", issueCode("telegram", b, DAY));
-    expect(findUserByTelegram("55")?.id).toBe(b);
-    unlinkTelegram(b);
-    expect(findUserByTelegram("55")).toBeUndefined();
-  });
-});
-
-describe("Telegram commands on a hosted copy", () => {
-  it("link with a code, stop and tighten, but never loosen", async () => {
-    vi.resetModules();
-    vi.stubEnv("TELEGRAM_BOT_TOKEN", "1:token");
-    const [botModule, commands, settings, engine, context, users, db] = await Promise.all([
-      import("../src/telegram/bot.js"), import("../src/telegram/commands.js"), import("../src/settings.js"), import("../src/protection/engine.js"),
-      import("../src/users/context.js"), import("../src/users/users.js"), import("../src/portfolio/db.js"),
-    ]);
-    const store = new settings.SettingsStore();
-    commands.registerCommands(store, engine.protectionPerUser(store));
-    const bot = botModule.getBot();
-    bot.botInfo = { id: 1, is_bot: true, first_name: "g", username: "g_bot" } as never;
-    const replies: string[] = [];
-    bot.api.config.use(async (_prev, _method, payload) => (replies.push((payload as { text: string }).text), { ok: true, result: {} }) as never);
-    let n = 0;
-    const say = async (text: string, type = "private") => {
-      const before = replies.length;
-      await bot.handleUpdate({ update_id: ++n, message: { message_id: n, date: Math.floor(Date.now() / 1000), chat: { id: 5, type, first_name: "x" }, from: { id: 5, is_bot: false, first_name: "x" }, text, entities: [{ type: "bot_command", offset: 0, length: text.split(" ")[0]!.length }] } } as never);
-      await new Promise((done) => setTimeout(done, 10));
-      return replies.slice(before).join();
-    };
-    const mine = () => context.runAsUser(1, () => store.get());
-
-    expect(await say("/pause")).toBe(""); // not linked
-    const code = users.issueCode("telegram", 1, DAY);
-    expect(await say(`/start ${code}`, "group")).toBe("");
-    expect(await say(`/start ${code}`)).toContain("Linked");
-    expect(await say("/pause")).toContain("Paused");
-    for (const command of ["/resume", "/protect auto", "/limits maxPerHedge 101", "/limits maxDaily 501", "/limits maxOpen 501"]) expect(await say(command), command).toContain("on the dashboard");
-    expect(mine()).toMatchObject({ paused: true, protectionMode: "approve", maxUsdPerHedge: 100, maxDailyUsd: 500 });
-    expect(await say("/limits maxPerHedge 50")).toContain("set to $50");
-    expect(await say("/protect off")).toContain("Off");
-    expect(await say("/limits gapThreshold 1")).toContain("set to 1%"); // only alerts while it isn't automatic
-    db.getDb().close();
-    vi.unstubAllEnvs();
-  });
-});
-
 describe("alerts", () => {
-  it("lose Telegram's markup but none of the message", () => {
-    expect(plainText("*Gap alert: BRK\\_B*\nfell 3%\n/hedge X 5 to hedge it.")).toBe("Gap alert: BRK_B\nfell 3%");
+  it("lose their markup but none of the message", () => {
+    expect(plainText("*Gap alert: BRK\\_B*\nfell 3%")).toBe("Gap alert: BRK_B\nfell 3%");
   });
 
-  it("tried again after Telegram was down show once on the dashboard", async () => {
-    vi.resetModules();
-    vi.stubEnv("TELEGRAM_BOT_TOKEN", "1:token");
-    let down = true;
-    vi.stubGlobal("fetch", async () => (down ? Promise.reject(new Error("down")) : Response.json({ ok: true, result: {} })));
-    const [alerts, bot, context, db, users] = await Promise.all([import("../src/alerts.js"), import("../src/telegram/bot.js"), import("../src/users/context.js"), import("../src/portfolio/db.js"), import("../src/users/users.js")]);
-    vi.spyOn(bot.getBot().api, "sendMessage").mockImplementation((async () => { if (down) throw new Error("down"); return {}; }) as never);
-    users.linkTelegram("9", users.issueCode("telegram", 1, DAY));
-    await context.runAsUser(1, async () => {
-      expect(await alerts.notifyUser("*TSLA* down 3%", "gap:TSLA")).toBe(false);
-      expect(await alerts.notifyUser("*QQQ* down 3%", "gap:QQQ")).toBe(false);
-      expect(await alerts.notifyUser("*TSLA* down 4%", "gap:TSLA")).toBe(false);
-      down = false;
-      expect(await alerts.notifyUser("*TSLA* down 5%", "gap:TSLA")).toBe(true);
-      expect(alerts.listAlerts().map((a) => a.text)).toEqual(["QQQ down 3%", "TSLA down 5%"]);
-      expect(await alerts.notifyUser("*TSLA* down 6%", "gap:TSLA")).toBe(true);
-      expect(alerts.listAlerts()).toHaveLength(3);
-    });
-    db.getDb().close();
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
-
-  it("aren't tried again once the user has blocked the bot, and keep their time while they wait", async () => {
-    vi.resetModules();
-    vi.stubEnv("TELEGRAM_BOT_TOKEN", "1:token");
-    const [alerts, bot, context, db, users, { GrammyError }] = await Promise.all([import("../src/alerts.js"), import("../src/telegram/bot.js"), import("../src/users/context.js"), import("../src/portfolio/db.js"), import("../src/users/users.js"), import("grammy")]);
-    let answer: Error = new Error("down");
-    vi.spyOn(bot.getBot().api, "sendMessage").mockImplementation((async () => Promise.reject(answer)) as never);
-    users.linkTelegram("10", users.issueCode("telegram", 1, DAY));
-    await context.runAsUser(1, async () => {
-      expect(await alerts.notifyUser("still open", "refused:X")).toBe(false);
-      const shown = () => alerts.listAlerts().find((a) => a.text.startsWith("still open"))!;
-      db.getDb().prepare("UPDATE alerts SET ts = 5 WHERE id = ?").run(shown().id);
-      expect(await alerts.notifyUser("still open", "refused:X")).toBe(false);
+  it("tried again after an outage show once on the dashboard, and keep their time while they wait", async () => {
+    const user = await newUser();
+    let answer = 503;
+    const fetched = vi.fn(async () => new Response(null, { status: answer }));
+    vi.stubGlobal("fetch", fetched);
+    addDevice(user, browser("retry"), null);
+    await runAsUser(user, async () => {
+      expect(await notifyUser("*TSLA* down 3%", "gap:TSLA")).toBe(false);
+      expect(await notifyUser("*QQQ* down 3%", "gap:QQQ")).toBe(false);
+      const shown = () => listAlerts().find((a) => a.text.startsWith("TSLA"))!;
+      getDb().prepare("UPDATE alerts SET ts = 5 WHERE id = ?").run(shown().id);
+      expect(await notifyUser("*TSLA* down 3%", "gap:TSLA")).toBe(false);
       expect(shown().ts).toBe(5);
-      expect(await alerts.notifyUser("still open, and more", "refused:X")).toBe(false);
+      expect(await notifyUser("*TSLA* down 4%", "gap:TSLA")).toBe(false);
       expect(shown().ts).toBeGreaterThan(5);
+      answer = 201;
+      expect(await notifyUser("*TSLA* down 5%", "gap:TSLA")).toBe(true);
+      expect(listAlerts().map((a) => a.text)).toEqual(["QQQ down 3%", "TSLA down 5%"]);
+      expect(await notifyUser("*TSLA* down 6%", "gap:TSLA")).toBe(true);
+      expect(listAlerts()).toHaveLength(3);
       // Given up on, so the same text later is news again.
-      const earlier = shown();
-      alerts.forgetAlert("refused:X");
-      expect(await alerts.notifyUser("still open, and more", "refused:X")).toBe(false);
-      expect(alerts.listAlerts().filter((a) => a.text === earlier.text)).toHaveLength(2);
-      answer = new GrammyError("x", { ok: false, error_code: 403, description: "Forbidden: bot was blocked by the user" }, "sendMessage", {});
-      expect(await alerts.notifyUser("still open", "refused:X")).toBe(true);
-      expect(await bot.sendTelegram(1, "test")).toBe(false);
-      await expect(bot.testTelegram(1)).rejects.toThrow(/didn't accept/);
-      expect(bot.telegramTestsPassed(1)).toBe(0);
-      vi.spyOn(bot.getBot().api, "sendMessage").mockImplementation((async () => ({})) as never);
-      await bot.testTelegram(1);
-      expect(bot.telegramTestsPassed(1)).toBe(1);
+      forgetAlert("gap:QQQ");
+      answer = 503;
+      expect(await notifyUser("*QQQ* down 3%", "gap:QQQ")).toBe(false);
+      expect(listAlerts()).toHaveLength(4);
+      // The browser turned notifications off: nothing to try again, and it isn't asked any more.
+      answer = 410;
+      expect(await notifyUser("*QQQ* down 3%", "gap:QQQ")).toBe(true);
+      const before = fetched.mock.calls.length;
+      expect(await notifyUser("anything")).toBe(true);
+      expect(fetched.mock.calls.length).toBe(before);
     });
-    db.getDb().close();
-    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   it("keep the latest 200", async () => {

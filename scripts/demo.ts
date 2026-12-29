@@ -9,7 +9,7 @@
  *   with prices 3.5% lower, when they close.
  * - Sample holdings go into a throwaway database. Your own holdings and settings aren't touched.
  *
- * Always simulated: the wallet, Telegram and brokerage settings are blanked before the app loads.
+ * Always simulated: the wallet and brokerage settings are blanked before the app loads.
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,8 +26,6 @@ Object.assign(process.env, {
   REQUIRE_SIGN_IN: "false",
   WALLET_PRIVATE_KEY: "",
   WALLET_KEYPAIR_PATH: "",
-  TELEGRAM_BOT_TOKEN: "",
-  TELEGRAM_OWNER_CHAT_ID: "",
   SNAPTRADE_CLIENT_ID: "",
   SNAPTRADE_CONSUMER_KEY: "",
   DATABASE_PATH: join(mkdtempSync(join(tmpdir(), "gapguard-demo-")), "demo.sqlite"),
