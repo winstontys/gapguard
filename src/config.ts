@@ -40,6 +40,8 @@ const envSchema = z
     TRUSTED_PROXIES: z.coerce.number().int().nonnegative().default(1),
     // Who may create an account: anyone, only people with an invite link, or nobody.
     SIGNUP: z.enum(["open", "invite", "closed"]).default("invite"),
+    /** Where users of a hosted copy can write for help. Shown to anyone who opens the sign-in page. */
+    SUPPORT_EMAIL: z.string().email().optional(),
     // Encrypts broker sign-ins in the database. A one-person copy makes its own key when this is blank.
     ENCRYPTION_KEY: encryptionKey,
     /** The key before this one, while changing it: see docs/hosting.md. */

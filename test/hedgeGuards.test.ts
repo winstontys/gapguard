@@ -32,7 +32,7 @@ function send(op: string, onSigned?: OnSigned): string {
   return `${op}-sig`;
 }
 
-vi.mock("../src/wallet/connection.js", () => ({ getConnection: () => ({}) }));
+vi.mock("../src/wallet/connection.js", () => ({ getConnection: () => ({ getBalance: async () => 1e9, getBlockHeight: async () => 0 }) }));
 vi.mock("../src/wallet/keypair.js", () => ({ loadKeypair: () => ({ publicKey: { toBase58: () => "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM" } }) }));
 vi.mock("../src/wallet/balances.js", () => ({ getRawTokenBalance: async (_: unknown, mint: string) => (mint === USDC ? 10n ** 12n : 0n) }));
 vi.mock("../src/market/gap.js", () => ({
@@ -45,6 +45,7 @@ vi.mock("../src/market/gap.js", () => ({
 }));
 vi.mock("../src/hedge/jupiter.js", () => ({
   USDC_MINT: USDC,
+  accountsToOpen: async () => 0,
   getQuote: async (input: string, output: string, amount: bigint) => {
     const price = BigInt(s.market);
     const out = input === USDC ? (amount * 100n) / price : (amount * price) / 100n;

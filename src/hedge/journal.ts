@@ -14,7 +14,8 @@ import { RiskLimitError } from "./riskLimits.js";
 /** A transaction was sent and its result can't be determined yet. The hedge stays pending and recovery settles it. */
 export class OutcomeUnknownError extends Error {}
 
-const SETTLE_ATTEMPTS = 5;
+/** Together longer than the finalized height trails the newest one, or an expired transaction would still look unknown. */
+const SETTLE_ATTEMPTS = 12;
 const SETTLE_INTERVAL_MS = 2_000;
 
 /**
@@ -60,7 +61,8 @@ export async function runStep(
       }
       if (outcome === "failed" || outcome === "expired") {
         settleHedgeStep(stepId, "failed", `${outcome}: ${message}`);
-        throw err;
+        // It certainly had no effect, so it can be asked for again.
+        throw new TxRejectedError(outcome === "expired" ? `the ${step} transaction ran out of time before the network took it, so it did nothing` : message);
       }
     }
     throw new OutcomeUnknownError(

@@ -49,3 +49,7 @@ export function formatReconciliation(r: Reconciliation): string {
   }
   return lines.join("\n");
 }
+
+const clock = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+/** Where the user is isn't known, so it says whose time it is. */
+export const marketTime = (ts: number): string => `${clock.format(ts)} New York time`;

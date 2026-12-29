@@ -5,7 +5,7 @@ const VIEWS = {
   signup: { title: "Create your account", button: "Create account", path: "/api/auth/signup", newPassword: true },
   reset: { title: "Choose a new password", button: "Save password", path: "/api/auth/reset", newPassword: true },
 };
-let view = "login", linkCode = "", signup = "closed", onePerson = false;
+let view = "login", linkCode = "", signup = "closed", onePerson = false, support = null;
 
 async function send(path, body) {
   const res = await fetch(path, body
@@ -45,14 +45,18 @@ function show() {
   $("passwordLabel").textContent = view === "reset" ? "New password" : "Password";
   $("passwordHint").hidden = !v.newPassword;
   fail("");
+  if (name === "deleted") {
+    $("done").textContent = "Your account is deleted.";
+    $("done").hidden = false;
+  }
 
   const invited = view === "signup" && signup === "invite" && !linkCode;
   $("form").hidden = view === "signup" && (signup === "closed" || invited);
   $("intro").hidden = view !== "signup" || (!invited && signup !== "closed");
-  $("intro").textContent = signup === "closed" ? "New accounts aren't open right now." : "You need an invite link to create an account. Ask the person who runs this copy of Afterbell for one.";
+  $("intro").textContent = signup === "closed" ? "New accounts aren't open right now." : `Afterbell is invite-only for now. ${support ? `Write to ${support}` : "Ask the person who runs it"} for an invite link.`;
 
   if (view === "login") {
-    $("other").replaceChildren(...(signup === "closed" ? [] : ["New here? ", link("Create an account", "#signup"), ". "]), onePerson ? "First time here, or forgot your password? In the Afterbell folder, run: npm run admin -- owner <your email>" : "Forgot your password? Ask the person who runs this copy for a reset link.");
+    $("other").replaceChildren(...(signup === "closed" ? [] : ["New here? ", link("Create an account", "#signup"), ". "]), onePerson ? "First time here, or forgot your password? In the Afterbell folder, run: npm run admin -- owner <your email>" : `Forgot your password? ${support ? `Write to ${support} from the email you signed up with` : "Ask the person who runs this copy"} for a reset link.`);
   } else $("other").replaceChildren(link("Back to sign in", "#login"));
 }
 
@@ -84,4 +88,4 @@ $("form").onsubmit = async (e) => {
 };
 
 window.addEventListener("hashchange", show);
-send("/api/auth/options").then((o) => { ({ signup, onePerson } = o); $("practice").hidden = o.live; }, () => {}).finally(show);
+send("/api/auth/options").then((o) => { ({ signup, onePerson, support } = o); $("practice").hidden = o.live; }, () => {}).finally(show);

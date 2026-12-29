@@ -154,11 +154,11 @@ async function recoverOpen(hedge: PendingHedge, settings: Settings, now: number)
   if ("outcome" in loaded) return loaded;
   const { steps, xstock, wallet } = loaded;
   const { owner } = wallet;
-  const fill = (priceUsd: number | undefined) => ({ usdAmount: hedge.usdAmount, priceUsd: priceUsd ?? hedge.priceUsd });
-
   const borrow = lastStep(steps, "borrow");
   const qtyBase = BigInt(borrow?.data.qtyBase ?? "0");
   const qty = Number(qtyBase) / 10 ** xstock.decimals;
+  /** What was really borrowed and sold, so the record matches the loan. */
+  const fill = (priceUsd = hedge.priceUsd, shares = 1) => ({ usdAmount: qty * shares * priceUsd, priceUsd });
   if (!borrow?.signature) return stop(hedge, "it stopped before anything was borrowed. Nothing was sent, so no funds moved.");
 
   if (borrow.status !== "confirmed") {
@@ -173,13 +173,13 @@ async function recoverOpen(hedge: PendingHedge, settings: Settings, now: number)
 
   const sell = lastStep(steps, "sell");
   if (sell?.status === "confirmed") {
-    return complete(hedge, fill(sell.data.priceUsd), `both transactions had landed: ${qty.toFixed(6)} ${xstock.ticker} is sold short`);
+    return complete(hedge, fill(sell.data.priceUsd, sell.data.shares), `both transactions had landed: ${qty.toFixed(6)} ${xstock.ticker} is sold short`);
   }
 
   if ((await getRawTokenBalance(owner, xstock.mint)) < qtyBase) {
     const signedSell = steps.filter((s) => s.step === "sell" && s.signature).at(-1);
     return signedSell
-      ? complete(hedge, fill(signedSell.data.priceUsd), "the borrowed xStock has left the wallet, so the sale is taken as done")
+      ? complete(hedge, fill(signedSell.data.priceUsd, signedSell.data.shares), "the borrowed xStock has left the wallet, so the sale is taken as done")
       : stop(hedge, `${qty.toFixed(6)} ${xstock.ticker} was borrowed but is no longer in the wallet, and no sale was recorded. Check the wallet's history.`);
   }
 
@@ -198,7 +198,7 @@ async function recoverOpen(hedge: PendingHedge, settings: Settings, now: number)
   const live = await getLivePrice(xstock.mint);
   if (!live) throw new Error(`no live price for ${xstock.ticker} to check the sale against`);
   const { priceUsd } = await sellBorrowed(hedge.id, wallet, xstock, qtyBase, live.token);
-  return complete(hedge, fill(priceUsd), `sold the borrowed ${qty.toFixed(6)} ${xstock.ticker}, so the short is open`);
+  return complete(hedge, fill(priceUsd, live.token.shares), `sold the borrowed ${qty.toFixed(6)} ${xstock.ticker}, so the short is open`);
 }
 
 async function recoverUnwind(hedge: PendingHedge, settings: Settings): Promise<RecoveryResult> {

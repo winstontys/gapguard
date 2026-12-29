@@ -5,13 +5,14 @@ import { resolveUnderlying } from "../xstocks/underlying.js";
 import { getGapReading, getPriceReading, type PriceReading } from "../market/gap.js";
 import type { TokenPrice } from "../market/priceFeed.js";
 import { hedgePnlAt } from "../market/reconcileMath.js";
+import { protectionShortShares } from "../protection/plan.js";
 import { assertNothingHalfFinished, simulatedOpenUsd } from "./openShorts.js";
 import { assertCanSign, assertOnlyOurLoans, currentHedgeWallet, hedgeWalletMode, leavesOnlyInterest, loanToClose, mayHoldOurSecurity, readHedgeAccounts, walletToClose } from "./wallets.js";
 import { assertHedgeAllowed, assertLtvAllowed, assertOpenTotalAllowed, assertUnwindAllowed, RiskLimitError, WalletSpentError } from "./riskLimits.js";
 import { askedNow, stopsPressed, type AskedAt, type Settings } from "../settings.js";
-import { finishHedge, insertHedge, listHedgeFillsBetween, listPendingHedges } from "../portfolio/db.js";
+import { finishHedge, insertHedge, leftoverStock, listHedgeFillsBetween, listHedgeSteps, listPendingHedges } from "../portfolio/db.js";
 import { accountsToOpen, executeSwap, getQuote, precheckSwap, prepareSwap, USDC_MINT, type JupiterQuote } from "./jupiter.js";
-import { assertBuybackPrice, assertSalePrice, closingPrice, openingPrice } from "./priceCheck.js";
+import { assertBuybackPrice, assertPriceBelievable, assertSalePrice, closingPrice, openingPrice } from "./priceCheck.js";
 import { OutcomeUnknownError, runStep, withHedgeLock } from "./journal.js";
 import { executeKaminoOp, getShortContext, prepareKaminoOp, sendKaminoOp, type KaminoAccount, type KaminoOp } from "./kamino.js";
 import { affordableRepay, buybackRaw, collateralTopUpUsd, projectedLtv, toRaw, toRawCeil } from "./shortMath.js";
@@ -39,6 +40,8 @@ export interface HedgeOutcome {
   detail?: string;
   /** Set when only part could be closed: what is still open, why, and what happens next. */
   rest?: string;
+  /** Set when the hedge is closed but the USDC security is still at the lender. */
+  securityLeft?: string;
 }
 
 const USDC_DECIMALS = 6;
@@ -52,6 +55,7 @@ export interface LiveResult {
   signatures: string[];
   detail: string;
   rest?: string;
+  securityLeft?: string;
 }
 
 function usdcFromRaw(raw: bigint): string {
@@ -84,6 +88,9 @@ interface SignedSwap {
   priceUsd: number;
 }
 
+/** About 15 seconds: enough to send and confirm several transactions one after another. */
+const BLOCKS_TO_SEND = 40;
+
 /**
  * Asks for several transactions at once, so the user approves a hedge in one go and can't leave between
  * its halves. The first is tried without signing before they are bothered with it.
@@ -95,7 +102,13 @@ async function signTogether(wallet: HedgeWallet, txs: BuiltTx[], beforeSend?: ()
     if (trial.err) throw new TxRejectedError(`it failed a test run, so nothing was sent: ${JSON.stringify(trial.err)} ${trial.logs.slice(-4).join(" ")}`);
   }
   beforeSend?.();
-  return wallet.sign(txs);
+  const signed = await wallet.sign(txs);
+  // The later ones wait for the first to confirm. If they ran out meanwhile, a loan would be left with no hedge.
+  const height = await getConnection().getBlockHeight("confirmed");
+  if (Math.min(...signed.map((t) => t.lastValidBlockHeight)) - height < BLOCKS_TO_SEND) {
+    throw new RiskLimitError("your wallet's answer came too late for the network, so nothing was sent. Try again and approve it a little sooner");
+  }
+  return signed;
 }
 
 /** True if a step that failed with this certainly had no effect, so it can be asked for again. */
@@ -153,14 +166,25 @@ const ACCOUNTS_TO_CLOSE = 3n;
  * (MAX_SWAP_FEE_LAMPORTS), borrowing and repaying at theirs (MAX_LOAN_FEE_LAMPORTS), the small fixed fees, and the 0.0009 SOL an account can't go below.
  */
 export const FEES_TO_CLOSE = 5_000_000n;
+/** Deposits for the accounts Kamino opens for someone's first loan. */
+const FIRST_LOAN_LAMPORTS = 40_000_000n;
+/** A hedge loses money when the stock rises, so this much of it has to be in the wallet on top of the security, or it couldn't be closed again. */
+const ROOM_TO_CLOSE = 0.25;
 /** Below this, or below a tenth of what is open, closing part of a hedge isn't worth the fees. */
 const MIN_PART_USD = 1;
 
 /** A hedge that can't be bought back is the worst outcome, so the SOL for that has to be there before one is opened. */
-async function assertSolToClose(wallet: HedgeWallet, sale: JupiterQuote): Promise<void> {
+async function assertSolToClose(wallet: HedgeWallet, sale: JupiterQuote, firstLoan: boolean): Promise<void> {
   const sol = await wallet.spendableSol?.();
-  if (!sol) return;
   const needed = (BigInt(await accountsToOpen(wallet.owner, sale)) + ACCOUNTS_TO_CLOSE) * ACCOUNT_LAMPORTS;
+  if (!sol) {
+    const all = needed + FEES_TO_CLOSE + (firstLoan ? FIRST_LOAN_LAMPORTS : 0n);
+    const held = BigInt(await getConnection().getBalance(wallet.owner));
+    if (held >= all) return;
+    throw new RiskLimitError(
+      `this hedge needs about ${(Number(all) / 1e9).toFixed(3)} SOL for network costs, most of it refundable deposits, and your wallet has ${(Number(held) / 1e9).toFixed(3)}. Add SOL on the Solana network first`
+    );
+  }
   if (sol.left >= needed && sol.feesLeft >= FEES_TO_CLOSE) return;
   throw new WalletSpentError(
     sol.low || sol.feesLeft < FEES_TO_CLOSE
@@ -212,10 +236,11 @@ async function openShort(
 
   const depositUsdcBase = toRawCeil(topUpUsd, USDC_DECIMALS);
   const usdcHeld = await getRawTokenBalance(owner, USDC_MINT);
-  if (depositUsdcBase > usdcHeld) {
+  const usdcNeeded = depositUsdcBase + toRawCeil(usdAmount * ROOM_TO_CLOSE, USDC_DECIMALS);
+  if (usdcNeeded > usdcHeld) {
     throw new RiskLimitError(
-      `a $${usdAmount} short needs ${usdcFromRaw(depositUsdcBase)} more USDC collateral at ${(config.HEDGE_TARGET_LTV * 100).toFixed(0)}% LTV ` +
-        `(borrow factor ${ctx.borrowFactor}); the wallet holds ${usdcFromRaw(usdcHeld)}`
+      `a $${usdAmount.toFixed(2)} hedge needs ${usdcFromRaw(usdcNeeded)} USDC in your wallet: ${usdcFromRaw(depositUsdcBase)} as security, and the rest so you can still close it if the stock rises. ` +
+        `It has ${usdcFromRaw(usdcHeld)}. Add USDC on the Solana network, or choose a smaller hedge`
     );
   }
 
@@ -228,7 +253,7 @@ async function openShort(
   // Tried before borrowing, so a sale that would be refused is found while there is still no loan.
   const quote = await saleQuote(xstock, qtyBase, live.usd);
   if (!wallet.interactive) await precheckSwap(getConnection(), wallet, quote);
-  await assertSolToClose(wallet, quote);
+  await assertSolToClose(wallet, quote, !ctx.account.obligationExists);
 
   const borrow: KaminoOp = { kind: "borrow", xstockMint: xstock.mint, qtyBase, depositUsdcBase };
   const borrowText =
@@ -255,7 +280,8 @@ async function openShort(
   try {
     const { signature: sellSig, priceUsd } = await sellBorrowed(hedgeId, wallet, xstock, qtyBase, live, approved);
     return {
-      usdAmount,
+      // What was really borrowed and sold, so the record matches the loan.
+      usdAmount: (Number(qtyBase) / 10 ** xstock.decimals) * live.shares * priceUsd,
       priceUsd,
       signatures: [borrowSig, sellSig],
       detail: `deposited ${usdcFromRaw(depositUsdcBase)} USDC collateral, LTV now ${(ltvAfter * 100).toFixed(1)}%`,
@@ -298,11 +324,18 @@ async function payableBuyback(wallet: HedgeWallet, xstock: XStockEntry, needRaw:
   return buybackQuote(xstock, needRaw, refPrice, true);
 }
 
-/** What a separate wallet can close of a hedge right now, or null if that is all of it. */
+/** What this wallet can close of a hedge right now, or null if that is all of it. */
 async function affordablePart(
   wallet: HedgeWallet, xstock: XStockEntry, repayRaw: bigint, xstockHeld: bigint, quote: JupiterQuote, bufferBps: bigint
 ): Promise<{ repayRaw: bigint; why: string } | null> {
-  const [usdc, stock, usdcHeld] = await Promise.all([wallet.spendable!(USDC_MINT), wallet.spendable!(xstock.mint), getRawTokenBalance(wallet.owner, USDC_MINT)]);
+  const [usdc, stock, usdcHeld] = await Promise.all([wallet.spendable?.(USDC_MINT), wallet.spendable?.(xstock.mint), getRawTokenBalance(wallet.owner, USDC_MINT)]);
+  if (!usdc || !stock) {
+    if (BigInt(quote.inAmount) <= usdcHeld) return null;
+    return {
+      repayRaw: affordableRepay({ repayRaw, walletRaw: xstockHeld, bufferBps, costUsdc: BigInt(quote.inAmount), usdcLeft: usdcHeld, xstockLeft: repayRaw * 2n }),
+      why: "your wallet doesn't have enough USDC for all of it. Add USDC on the Solana network, then close the rest",
+    };
+  }
   const costUsdc = BigInt(quote.inAmount);
   const usdcLeft = usdc.left < usdcHeld ? usdc.left : usdcHeld;
   if (costUsdc <= usdcLeft && (repayRaw * 1005n) / 1000n <= stock.left) return null;
@@ -335,25 +368,30 @@ export async function closeShort(
   const debtQty = loanToClose(wallet, xstock, owedQty);
   // Part of the loan may be the user's own, taken out elsewhere. That part, and the security for it, stays.
   const refPrice = closingPrice(live.usd, ctx.oraclePriceUsd);
+  const leftover = leftoverStock(xstock.ticker);
   const wantsAll = amount === "all" || leavesOnlyInterest(wallet, xstock, amount / refPrice);
   let closeAll = wantsAll && debtQty === owedQty;
   const onlyCollateralLeft = closeAll && mayHoldOurSecurity(wallet) && debtQty <= 0 && canWithdrawAll(ctx.account);
   if (debtQty <= 0 && !onlyCollateralLeft) throw new Error(`no open Kamino short on ${xstock.ticker}`);
 
   const signatures: string[] = [];
-  let priceUsd = live.usd / live.shares;
+  let priceUsd = leftover?.boughtAt ?? live.usd / live.shares;
   let repayQty = wantsAll ? debtQty : Math.min(debtQty, amount / refPrice);
   let detail = "nothing was owed";
   let rest: string | undefined;
 
   if (!onlyCollateralLeft) {
     let repayRaw = toRaw(repayQty, xstock.decimals);
-    const xstockHeld = await getRawTokenBalance(owner, xstock.mint);
+    // Only what an interrupted hedge left there. Anything else is the user's own, and closing doesn't spend it unasked.
+    const held = leftover ? await getRawTokenBalance(owner, xstock.mint) : 0n;
+    const ours = ((leftover?.qty ?? 0n) * 102n) / 100n;
+    const xstockHeld = held < ours ? held : ours;
     let needRaw = buybackRaw(repayRaw, xstockHeld, buybackBufferBps);
+    if (needRaw > 0n) assertPriceBelievable(`${currentUserId()}:${xstock.ticker}`, live.usd, ctx.oraclePriceUsd, wallet.interactive);
     let quote = needRaw > 0n ? await payableBuyback(wallet, xstock, needRaw, refPrice) : undefined;
-    // After a big price rise, buying all of it back can cost more than the separate wallet may spend at once.
+    // After a big price rise, buying all of it back can cost more than the wallet has or may spend at once.
     // Closing what it can cover leaves less open than closing nothing.
-    if (quote && wallet.spendable) {
+    if (quote) {
       const part = await affordablePart(wallet, xstock, repayRaw, xstockHeld, quote, buybackBufferBps);
       const partUsd = part ? (Number(part.repayRaw) / 10 ** xstock.decimals) * refPrice : 0;
       if (part && partUsd >= Math.max(MIN_PART_USD, (repayQty * refPrice) / 10)) {
@@ -380,7 +418,7 @@ export async function closeShort(
       const usdcHeld = await getRawTokenBalance(owner, USDC_MINT);
       if (usdcBase > usdcHeld) {
         throw new RiskLimitError(
-          `buying back ${needQty.toFixed(6)} ${xstock.ticker} needs ${usdcFromRaw(usdcBase)}; the wallet holds ${usdcFromRaw(usdcHeld)}`
+          `buying back ${needQty.toFixed(6)} ${xstock.ticker} needs ${usdcFromRaw(usdcBase)} USDC, and the wallet has ${usdcFromRaw(usdcHeld)}. Add USDC on the Solana network, then close it again`
         );
       }
       await assertRoomFor(wallet, [
@@ -422,6 +460,7 @@ export async function closeShort(
     detail = `repaid ${repayQty.toFixed(6)} ${xstock.ticker}${rest ? `. ${rest}` : ""}`;
   }
 
+  let securityLeft: string | undefined;
   if (closeAll && !wallet.keepsSecurity) {
     const { account } = await getShortContext(owner.toBase58(), xstock.mint, xstock.decimals);
     if (canWithdrawAll(account)) {
@@ -436,15 +475,25 @@ export async function closeShort(
       } catch (err) {
         // The short is closed at this point, so the unwind succeeded: only the collateral is left behind.
         if (err instanceof OutcomeUnknownError || onlyCollateralLeft) throw err;
-        detail += `, but the USDC collateral is still on Kamino. Close the hedge again to take it back. Cause: ${errMessage(err)}`;
+        detail += `, but the USDC collateral is still on Kamino. Cause: ${errMessage(err)}`;
+        securityLeft = `Your ${usdcFromRaw(toRaw(account.collateralUsd, USDC_DECIMALS))} USDC security is still at Kamino. Press "Take back security" under Open hedges to get it back`;
       }
     } else if (!onlyCollateralLeft && account.collateralUsd <= 0.01) {
       detail += " and withdrew all USDC collateral";
     }
   }
 
-  return { usdAmount: repayQty * live.shares * priceUsd, priceUsd, signatures, detail, rest };
+  // Interest is bought back as well, and records go by what was sold. A finished close ends the hedge there too.
+  let shares = repayQty * live.shares;
+  if (closeAll && !rest) {
+    const open = protectionShortShares(listHedgeFillsBetween(xstock.ticker, 0, Date.now() + 1)).total;
+    if (open > 0 && Math.abs(open - shares) <= open * RECORD_ROOM) shares = open;
+  }
+  return { usdAmount: shares * priceUsd, priceUsd, signatures, detail, rest, securityLeft };
 }
+
+/** How far the record of a hedge may be off its loan, through interest and rounding, and still be the same hedge. */
+const RECORD_ROOM = 0.15;
 
 function canWithdrawAll(account: KaminoAccount): boolean {
   return account.debtUsdBorrowFactorAdjusted < 0.01 && account.collateralUsd > 0.01;
@@ -503,6 +552,16 @@ function simulatedShortUsd(xstockTicker: string, livePrice: number): number {
 async function assertWarningsArrive(): Promise<void> {
   if (config.TEST_WALLET || notificationsWork(currentUserId()) || (await isLocalCopy().catch(() => false))) return;
   throw new RiskLimitError("turn on notifications first and check that a test arrives (under Alerts), so a warning about this hedge can reach you");
+}
+
+/** What a user still has to set up before a real hedge can open, in words for them, or null. */
+export function missingForRealMoney(): string | null {
+  if (!isLiveMode || config.TEST_WALLET) return null;
+  const missing = [
+    ...(agreedToRisks() ? [] : ["read and accept the risks, next to your wallet"]),
+    ...(notificationsWork(currentUserId()) ? [] : ["turn on notifications and check that a test arrives"]),
+  ];
+  return missing.length > 0 ? `${missing.join(", and ")}.` : null;
 }
 
 /** What has to be true of a user before real money moves for them. Closing never asks any of it. */
@@ -627,6 +686,8 @@ export async function recordHedge(
         status: "failed",
         notes: errMessage(err),
       });
+      // Nothing was even signed, so nothing happened. It may be tried again, for example after a busy price service.
+      if (!(err instanceof RiskLimitError) && !listHedgeSteps(hedgeId).some((s) => s.signature)) throw new RiskLimitError(`nothing was sent: ${errMessage(err)}`);
       throw err;
     }
   });

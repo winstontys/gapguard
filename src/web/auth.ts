@@ -34,6 +34,8 @@ type Body = Record<string, unknown>;
 const MINUTE = 60_000;
 /** Raising limits, or letting hedges run alone, needs a password typed this recently. */
 const CONFIRMED_FOR_MS = 15 * MINUTE;
+/** What would let someone at a borrowed screen take the account over needs it typed for just that. */
+const JUST_NOW_MS = MINUTE;
 
 const perAddress = new RateLimit(30, 15 * MINUTE);
 /** One customer can hold many IPv6 blocks side by side. Looser, because neighbours share it. */
@@ -128,7 +130,7 @@ export async function handleSignedOut(route: string, body: Body, req: IncomingMe
     return { signedIn: true };
   };
 
-  if (route === "GET /api/auth/options") return { signup: config.HOSTED ? config.SIGNUP : "closed", onePerson: !config.HOSTED, live: isLiveMode };
+  if (route === "GET /api/auth/options") return { signup: config.HOSTED ? config.SIGNUP : "closed", onePerson: !config.HOSTED, live: isLiveMode, support: config.HOSTED ? (config.SUPPORT_EMAIL ?? null) : null };
 
   if (route === "POST /api/auth/login") {
     const email = text(body.email).trim().toLowerCase();
@@ -165,8 +167,8 @@ export async function handleSignedOut(route: string, body: Body, req: IncomingMe
 }
 
 /** Refuses unless the password was typed recently, so an unlocked laptop or a stolen session can't loosen anything. The page then asks for it and tries again. */
-export function requireConfirmed(session: Session | null, now = Date.now()): void {
-  if (session && now - session.confirmedTs > CONFIRMED_FOR_MS) {
+export function requireConfirmed(session: Session | null, within = CONFIRMED_FOR_MS, now = Date.now()): void {
+  if (session && now - session.confirmedTs > within) {
     throw new RequestError("Enter your password to continue.", 403, { confirm: true, needsCode: hasTwoFactor(session.userId) });
   }
 }
@@ -195,7 +197,7 @@ export async function handleAccount(route: string, body: Body, session: Session,
       return { confirmed: true };
 
     case "POST /api/account/password":
-      requireConfirmed(session);
+      requireConfirmed(session, JUST_NOW_MS);
       if (!perUser.allow(`password:${userId}`)) throw tooMany();
       await passwordsAtOnce.run(`user:${userId}`, () => setPassword(userId, body.password, token));
       logger.warn({ userId }, "password changed");
@@ -219,7 +221,7 @@ export async function handleAccount(route: string, body: Body, session: Session,
     }
 
     case "POST /api/account/two-factor/stop":
-      requireConfirmed(session);
+      requireConfirmed(session, JUST_NOW_MS);
       stopTwoFactor(userId);
       logger.warn({ userId }, "two-factor turned off");
       return { stopped: true };

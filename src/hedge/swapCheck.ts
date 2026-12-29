@@ -9,6 +9,8 @@ import {
   type VersionedTransaction,
 } from "@solana/web3.js";
 import { logger } from "../logger.js";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { readSwapInstruction } from "./jupiterFormat.js";
 import { RiskLimitError } from "./riskLimits.js";
 
 /*
@@ -20,9 +22,6 @@ import { RiskLimitError } from "./riskLimits.js";
 const JUPITER_PROGRAM = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 const TOKEN_ACCOUNT_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const TOKEN_PROGRAMS = new Set(["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"]);
-/** route and shared_accounts_route. Both end with: in amount u64, quoted out u64, slippage bps u16, platform fee bps u8. */
-const SWAP_INSTRUCTIONS = new Set(["e517cb977ae3ad2a", "c1209b3341d69c81"]);
-const SWAP_TAIL_BYTES = 19;
 
 const MAX_COMPUTE_UNITS = 1_400_000;
 export const MAX_PRIORITY_FEE_LAMPORTS = 10_000_000;
@@ -43,6 +42,19 @@ export interface ExpectedSwap {
 
 function refuse(why: string): never {
   throw new RiskLimitError(`the swap transaction Jupiter returned was not signed: ${why}`);
+}
+
+function readSwap(data: Buffer): ReturnType<typeof readSwapInstruction> {
+  try {
+    return readSwapInstruction(data);
+  } catch (err) {
+    return refuse(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** The one address per token program that belongs to this wallet for good. */
+function ownAccounts(owner: PublicKey, mint: string): Set<string> {
+  return new Set([...TOKEN_PROGRAMS].map((program) => getAssociatedTokenAddressSync(new PublicKey(mint), owner, true, new PublicKey(program)).toBase58()));
 }
 
 export async function loadAccountKeys(connection: Connection, tx: VersionedTransaction): Promise<MessageAccountKeys> {
@@ -90,14 +102,21 @@ export async function checkSwapContents(
       if (!creates || keyAt(ix.accountKeyIndexes[2]) !== owner.toBase58()) refuse("it touches a token account in a way a swap doesn't need");
     } else if (program === JUPITER_PROGRAM) {
       swaps++;
-      if (!SWAP_INSTRUCTIONS.has(data.subarray(0, 8).toString("hex")) || data.length < 8 + SWAP_TAIL_BYTES) {
-        refuse("it uses a Jupiter instruction this app doesn't know");
-      }
-      const tail = data.subarray(data.length - SWAP_TAIL_BYTES);
-      if (tail.readBigUInt64LE(0) !== BigInt(expected.inAmount)) refuse("it sells a different amount than the quote");
-      if (tail.readBigUInt64LE(8) < BigInt(expected.outAmount)) refuse("it promises less than the quote");
-      if (tail.readUInt16LE(16) > expected.slippageBps) refuse("it allows more slippage than the quote");
-      if (tail.readUInt8(18) !== 0) refuse("it takes a platform fee");
+      const swap = readSwap(data);
+      if (swap.inAmount !== BigInt(expected.inAmount)) refuse("it sells a different amount than the quote");
+      if (swap.quotedOutAmount < BigInt(expected.outAmount)) refuse("it promises less than the quote");
+      if (swap.slippageBps > expected.slippageBps) refuse("it allows more slippage than the quote");
+      if (swap.platformFeeBps !== 0) refuse("it takes a platform fee");
+
+      // An account at any other address could change hands between the check and the swap.
+      const account = (name: string) => keyAt(ix.accountKeyIndexes[swap.accounts[name]!]) ?? "";
+      const [from, to] = swap.name === "route" ? ["user_source_token_account", "user_destination_token_account"] : ["source_token_account", "destination_token_account"];
+      if (account("user_transfer_authority") !== owner.toBase58()) refuse("it isn't this wallet's swap");
+      if (!ownAccounts(owner, expected.inputMint).has(account(from!))) refuse("it doesn't pay from the wallet's own account");
+      if (!ownAccounts(owner, expected.outputMint).has(account(to!))) refuse("it doesn't pay into the wallet's own account");
+      if (account("destination_mint") !== expected.outputMint) refuse("it buys something else");
+      // Left out, it holds the program's own address.
+      if (swap.name === "route" && account("destination_token_account") !== JUPITER_PROGRAM) refuse("it pays into another account");
     } else {
       refuse(`it calls a program that isn't part of a swap (${program ?? "unknown"})`);
     }
@@ -116,6 +135,8 @@ interface TokenAccount {
   controls: string;
   /** Someone other than the owner can spend from it or close it. */
   shared: boolean;
+  /** Someone other than the owner can close it, and put their own in its place. */
+  closable: boolean;
 }
 
 function readTokenAccount(account: { owner: PublicKey | string; data: Buffer } | null): TokenAccount | null {
@@ -123,12 +144,14 @@ function readTokenAccount(account: { owner: PublicKey | string; data: Buffer } |
   // Token-2022 mints can be this long too; byte 165 says which one it is.
   if (account.data.length > 165 && account.data[165] !== 2) return null;
   const { data } = account;
+  const owner = data.subarray(32, 64);
   return {
     mint: new PublicKey(data.subarray(0, 32)).toBase58(),
-    owner: new PublicKey(data.subarray(32, 64)).toBase58(),
+    owner: new PublicKey(owner).toBase58(),
     amount: data.readBigUInt64LE(64),
     controls: Buffer.concat([data.subarray(0, 64), data.subarray(72, 165)]).toString("hex"),
     shared: data.readUInt32LE(72) !== 0 || data.readUInt32LE(129) !== 0,
+    closable: data.readUInt32LE(129) !== 0 && !data.subarray(133, 165).equals(owner),
   };
 }
 
@@ -183,6 +206,7 @@ export async function checkSwapEffects(
     if (was?.owner !== wallet && is?.owner !== wallet) return;
     if (!is) refuse("it would close one of the wallet's token accounts");
     if (was ? was.controls !== is.controls : is.shared) refuse("it would change who controls one of the wallet's token accounts");
+    if (is.closable) refuse("someone else can close one of the wallet's token accounts it uses");
 
     const change = is.amount - (was?.amount ?? 0n);
     if (is.mint === expected.inputMint) spent -= change;

@@ -40,7 +40,7 @@ import { startHedgeSafety } from "../src/hedge/safety.js";
 import { getDb, insertHedge } from "../src/portfolio/db.js";
 import { SettingsStore } from "../src/settings.js";
 import { runAsUser } from "../src/users/context.js";
-import { agreeToRisks } from "../src/users/risks.js";
+import { agreeToRisks, RISKS_VERSION } from "../src/users/risks.js";
 import { setDisabled } from "../src/users/users.js";
 
 const store = new SettingsStore();
@@ -89,7 +89,7 @@ describe("opening a real hedge", () => {
   it("needs each user's own yes to the risks", async () => {
     addUser(2, "two");
     addUser(3, "three");
-    runAsUser(2, () => agreeToRisks());
+    runAsUser(2, () => agreeToRisks(RISKS_VERSION));
     // Gets as far as asking for the price.
     await expect(open(2)).rejects.toThrow(/price of QQQX couldn't be read/);
     await expect(open(3)).rejects.toThrow(/accept the risks/);
@@ -97,7 +97,7 @@ describe("opening a real hedge", () => {
 
   it("is refused for everyone if this turns out not to be a copy of Solana", async () => {
     addUser(2, "two");
-    runAsUser(2, () => agreeToRisks());
+    runAsUser(2, () => agreeToRisks(RISKS_VERSION));
     chain.localCopy = false;
     await expect(open(2)).rejects.toThrow("not a copy");
   });

@@ -61,7 +61,9 @@
     render();
   }
 
+  let codes = "";
   const actions = {
+    async copyCodes() { await navigator.clipboard.writeText(codes); say("Copied. Paste them somewhere safe."); },
     close: () => dialog.close(),
     back: render,
     async signOut() { await api("/api/auth/logout", {}); location.replace("/login"); },
@@ -83,10 +85,14 @@
         <div class="choices"><button class="main">Turn on</button>${back}</div>`).onsubmit = submit(async (f) => {
         const { recoveryCodes } = await api("/api/account/two-factor/finish", { code: f.code.value });
         account.twoFactor = true;
+        // Escape would lose them for good.
+        const stay = (e) => { if (dialog.querySelector("#recoveryCodes")) e.preventDefault(); else dialog.removeEventListener("cancel", stay); };
+        dialog.addEventListener("cancel", stay);
+        codes = recoveryCodes.join("\n");
         dialog.innerHTML = `<h2>Save your recovery codes</h2>
           <p>Two-factor sign-in is on. If you lose your phone, each of these gets you in once. Keep them somewhere safe, because they aren't shown again.</p>
-          <p><code style="font-size:16px;line-height:1.9">${recoveryCodes.map(esc).join("<br />")}</code></p>
-          <div class="choices"><button class="main" data-do="back">I've saved them</button></div>`;
+          <p id="recoveryCodes"><code style="font-size:16px;line-height:1.9">${recoveryCodes.map(esc).join("<br />")}</code></p>
+          <div class="choices"><button data-do="copyCodes">Copy the codes</button><button class="main" data-do="back">I've saved them</button></div>`;
       });
     },
     async twoFactorOff() { await api("/api/account/two-factor/stop", {}); say("Two-factor sign-in is off."); await reload(); },
@@ -98,7 +104,7 @@
         <div class="choices"><button class="stop">Delete account</button>${back}</div>`).onsubmit = submit(async (f) => {
         if (f.email.value.trim().toLowerCase() !== account.email) throw new Error("That isn't this account's email.");
         await api("/api/account/delete", {});
-        location.replace("/login");
+        location.replace("/login#deleted");
       });
     },
   };

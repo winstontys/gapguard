@@ -11,3 +11,6 @@ CREATE TABLE push_devices (
 CREATE INDEX idx_push_devices_user ON push_devices (user_id);
 UPDATE users SET telegram_chat_id = NULL, telegram_tested_chat = NULL;
 DELETE FROM one_time_codes WHERE kind = 'telegram';
+
+-- Suggestions made in practice are not offered with real money, nor the other way round.
+ALTER TABLE hedge_proposals ADD COLUMN live INTEGER NOT NULL DEFAULT 0;

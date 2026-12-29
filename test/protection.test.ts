@@ -600,15 +600,14 @@ describe("a hedge that breaks off", () => {
     expect(protection.permissionView().note).toContain("stopped in the middle");
   });
 
-  it("counts what it borrowed towards the limits, but not a failure before borrowing", () => {
+  it("doesn't count real hedges towards the limits of practice", () => {
     const failed = (borrow: "confirmed" | "failed") => {
       const id = insertHedge({ ts: now, xstockTicker: "TSLAX", mint: "m", side: "open", usdAmount: 100, priceUsd: 100, gapPctAtHedge: 0, txSignature: null, status: "failed", triggeredBy: "auto", notes: null });
       settleHedgeStep(insertHedgeStep(id, "borrow", { owner: "o" }), borrow);
     };
     failed("failed");
-    expect([getRollingHedgeUsd(1000, now), getLastHedgeTs()]).toEqual([0, null]);
     failed("confirmed");
-    expect([getRollingHedgeUsd(1000, now), getLastHedgeTs()]).toEqual([100, now]);
+    expect([getRollingHedgeUsd(1000, now), getLastHedgeTs()]).toEqual([0, null]);
   });
 });
 

@@ -32,7 +32,10 @@ interface PriceV3Entry {
 function tokenPrice(entry: PriceV3Entry): TokenPrice {
   const raw = entry.scaledUiConfig?.usdPricePrescaled;
   const usd = raw !== undefined && Number.isFinite(raw) && raw > 0 ? raw : entry.usdPrice;
-  return { usd, shares: usd / entry.usdPrice };
+  const shares = usd / entry.usdPrice;
+  // It scales the amounts people are shown before they sign.
+  if (!(shares > 0.02 && shares < 50)) throw new Error("the price service gave an impossible share count for a token");
+  return { usd, shares };
 }
 
 type PriceV3Response = Record<string, PriceV3Entry>;

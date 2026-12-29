@@ -153,7 +153,7 @@ export async function handleWalletRoute(route: string, body: Body): Promise<unkn
 
     case "POST /api/wallet/risks/agree":
       if (body.agreed !== true) throw new RiskLimitError("tick the box to say that you accept the risks");
-      agreeToRisks();
+      agreeToRisks(body.version);
       return { agreed: true };
 
     case "POST /api/wallet/approval":

@@ -36,7 +36,7 @@ describe("signing in on a one-person copy", () => {
     expect(await goes("/app.js")).toBe("/login");
     for (const path of ["/api/state", "/api/trades", "/api/alerts"]) expect((await app.raw(path)).status, path).toBe(401);
     for (const path of ["/api/hedge", "/api/pause", "/api/limits", "/api/permission"]) expect((await post(path, {})).status, path).toBe(401);
-    expect(await (await app.raw("/api/auth/options")).json()).toEqual({ signup: "closed", onePerson: true, live: false });
+    expect(await (await app.raw("/api/auth/options")).json()).toEqual({ signup: "closed", onePerson: true, live: false, support: null });
     expect((await post("/api/auth/signup", { email: "b@example.com", password: "another long password" })).status).toBe(400);
     await expect(app.admin("invite")).rejects.toThrow("one person");
 

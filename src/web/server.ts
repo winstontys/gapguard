@@ -14,7 +14,7 @@ import { getGapReading, getPriceReading, getTrackedPrice } from "../market/gap.j
 import { getLivePrice } from "../market/priceFeed.js";
 import { reconcile, type Reconciliation } from "../market/reconcile.js";
 import { hedgePnlAt } from "../market/reconcileMath.js";
-import {
+import { hasHedgedFrom,
   addHolding,
   getDb,
   HoldingError,
@@ -27,7 +27,9 @@ import {
   removeHolding,
 } from "../portfolio/db.js";
 import { recordHedge } from "../hedge/executor.js";
+import { agreedToRisks } from "../users/risks.js";
 import { RiskLimitError } from "../hedge/riskLimits.js";
+import { listStuckLoans } from "../hedge/openShorts.js";
 import { getProposal } from "../protection/proposals.js";
 import { hedgeAddresses, hedgeWalletMode, readHedgeAccounts } from "../hedge/wallets.js";
 import {
@@ -62,7 +64,7 @@ import { listSupportedUnderlyingTickers, resolveXStockFor } from "../xstocks/und
 import { getRawTokenBalance, getSolBalance } from "../wallet/balances.js";
 import { handleWalletRoute } from "./walletRoutes.js";
 import { WalletAddressError, WalletBalanceError } from "../wallet/userWallet.js";
-import { addDevice, confirmTest, notificationsView, removeDevice, sendTest } from "../notify/devices.js";
+import { addDevice, confirmTest, notificationsView, notificationsWork, removeDevice, sendTest } from "../notify/devices.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -72,6 +74,8 @@ interface ShortPositionView {
   ticker: string;
   qty: number;
   usd: number | null;
+  /** Borrowed but never sold, so it protects nothing. */
+  stuck?: boolean;
   pnlUsd?: number;
   /** Average price the hedges still open were opened at, and the price now. */
   openPrice?: number;
@@ -152,19 +156,25 @@ async function shortsView(): Promise<{
   ltv?: number;
   liquidationLtv?: number;
   risk?: LiquidationRisk | null;
+  /** Security left at the lender with no loan behind it, and the stock to name when taking it back. */
+  securityUsd?: number;
+  securityTicker?: string;
   positions: ShortPositionView[];
   error?: string;
 }> {
   try {
     if (isLiveMode) {
       const xstocks = trackedXStocks();
-      const accounts = (await readHedgeAccounts(xstocks.map((x) => x.mint))).map((a) => a.account);
+      const read = await readHedgeAccounts(xstocks.map((x) => x.mint));
+      const accounts = read.map((a) => a.account);
+      const idle = read.filter((a) => a.account.debtUsd <= 0.01 && hasHedgedFrom(a.address)).reduce((sum, a) => sum + a.account.collateralUsd, 0);
       const positions: ShortPositionView[] = [];
+      const stuck = new Set((await listStuckLoans()).map((s) => s.xstockTicker));
       for (const xstock of xstocks) {
         const qty = accounts.reduce((sum, a) => sum + (a.debts.get(xstock.mint) ?? 0), 0);
         if (!qty) continue;
         const price = (await getLivePrice(xstock.mint))?.token.usd ?? null;
-        positions.push({ ticker: xstock.ticker, qty, usd: price === null ? null : qty * price });
+        positions.push({ ticker: xstock.ticker, qty, usd: price === null ? null : qty * price, ...(stuck.has(xstock.ticker) ? { stuck: true } : {}) });
       }
       // Each wallet has its own loan. The one closest to being liquidated is the one to show.
       const closest = [...accounts].sort((a, b) => b.ltv / (b.liquidationLtv || 1) - a.ltv / (a.liquidationLtv || 1))[0];
@@ -175,6 +185,7 @@ async function shortsView(): Promise<{
         ltv: closest?.ltv,
         liquidationLtv: closest?.liquidationLtv,
         risk: closest ? await readLiquidationRisk(closest) : null,
+        ...(idle > 1 ? { securityUsd: idle, securityTicker: listLedger().at(-1)?.xstockTicker } : {}),
         positions,
       };
     }
@@ -205,6 +216,7 @@ async function shortsView(): Promise<{
     }
     return { kind: "simulated", positions };
   } catch (err) {
+    logger.warn({ err }, "open hedges can't be read");
     return { kind: isLiveMode ? "live" : "simulated", positions: [], error: errMessage(err) };
   }
 }
@@ -243,6 +255,8 @@ async function buildState(settingsStore: SettingsStore, protection: Protection):
     mode: config.RUN_MODE,
     live: isLiveMode,
     walletMode: hedgeWalletMode(),
+    /** What has to be in place before a real hedge. */
+    ready: isLiveMode ? { wallet: hedgeWalletMode() !== "none", risks: config.TEST_WALLET || agreedToRisks(), notifications: config.TEST_WALLET || notificationsWork(currentUserId()) } : null,
     notifications: notificationsView(currentUserId()),
     account: accountView(),
     market: {
@@ -308,6 +322,9 @@ const PAGES: Record<string, { file: string; type: string }> = {
 /** These hold no personal data, and are what someone needs in order to sign in. */
 const SIGN_IN_PAGES = new Set(["GET /login", "GET /login.js"]);
 /** The same for everyone, signed in or not: the introduction and the look. */
+/** The introduction says different things about money on a copy that uses it. */
+const forRealMoney = (html: string) => html.replaceAll('data-when="live" hidden', 'data-when="live"').replaceAll('data-when="practice"', 'data-when="practice" hidden');
+
 const OPEN_PAGES = new Set(["GET /welcome", "GET /welcome.js", "GET /sw.js", ...Object.keys(PAGES).filter((route) => /\.(css|woff2|png|webmanifest)$/.test(route))]);
 /** Says only that this browser has been past the introduction. */
 const WELCOMED_COOKIE = "gapguard-welcomed=1";
@@ -322,6 +339,9 @@ function isNewHere(req: IncomingMessage, url: URL): boolean {
 const perUser = new RateLimit(240, 60_000);
 /** Each of these makes requests to someone else's service. */
 const outside = new RateLimit(20, 10 * 60_000);
+/** Stopping, closing and answering the wallet must work even when open pages have used up the other limit. */
+const urgent = new RateLimit(240, 60_000);
+const URGENT_ROUTES = new Set(["/api/pause", "/api/unwind", "/api/proposals/approve", "/api/wallet/approval", "/api/wallet/approval/answer", "/api/wallet/approval/decline"]);
 const OUTSIDE_ROUTES = new Set(["/api/brokerage/sync", "/api/brokerage/connect", "/api/wallet/balance", "/api/notifications/test"]);
 
 /** Linking a wallet, or giving Afterbell its own way into one. Taking that away again never needs a password. */
@@ -531,7 +551,8 @@ export function startWebServer(settingsStore: SettingsStore, protection: () => P
       if (!signInRequired && SIGN_IN_PAGES.has(route)) return redirect(res, "/");
       const fixed = /^(font|image)\//.test(page.type);
       res.writeHead(200, { "Content-Type": fixed ? page.type : `${page.type}; charset=utf-8`, "Cache-Control": fixed ? "max-age=604800" : "no-cache" });
-      res.end(readFileSync(join(__dirname, page.file)));
+      const file = readFileSync(join(__dirname, page.file));
+      res.end(isLiveMode && page.file === "welcome.html" ? forRealMoney(file.toString()) : file);
       return;
     }
 
@@ -551,7 +572,7 @@ export function startWebServer(settingsStore: SettingsStore, protection: () => P
       throw new RequestError("Sign in first.", 401);
     }
     const userId = session?.userId ?? OWNER_ID;
-    if (config.HOSTED && (!perUser.allow(String(userId)) || (OUTSIDE_ROUTES.has(url.pathname) && !outside.allow(`${userId} ${url.pathname}`)))) {
+    if (config.HOSTED && (!(URGENT_ROUTES.has(url.pathname) ? urgent : perUser).allow(String(userId)) || (OUTSIDE_ROUTES.has(url.pathname) && !outside.allow(`${userId} ${url.pathname}`)))) {
       throw new RequestError("Too many requests. Wait a minute and try again.", 429);
     }
 

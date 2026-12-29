@@ -1,3 +1,4 @@
+import { isLiveMode } from "../config.js";
 import { getDb } from "../portfolio/db.js";
 import { currentUserId } from "../users/context.js";
 
@@ -25,14 +26,17 @@ export interface Proposal {
 
 export type ProposalDraft = Omit<Proposal, "id" | "status" | "createdTs">;
 
+/** Practice and real suggestions never mix: a yes to a practice hedge must not spend real money after a switch. */
+const MINE = `user_id = ? AND live = ${isLiveMode ? 1 : 0}`;
+
 const COLUMNS = `id, side, session_end AS sessionEnd, ticker, xstock_ticker AS xstockTicker, usd_amount AS usdAmount, shares,
   live_price AS livePrice, ref_close AS refClose, gap_pct AS gapPct, cost_usd AS costUsd, reason, status, blocked_reason AS blockedReason, created_ts AS createdTs`;
 
 export function insertProposal(draft: ProposalDraft, now: number): number {
   const result = getDb()
     .prepare(
-      `INSERT INTO hedge_proposals (user_id, side, session_end, ticker, xstock_ticker, usd_amount, shares, live_price, ref_close, gap_pct, cost_usd, reason, status, blocked_reason, created_ts)
-       VALUES (@userId, @side, @sessionEnd, @ticker, @xstockTicker, @usdAmount, @shares, @livePrice, @refClose, @gapPct, @costUsd, @reason, 'pending', @blockedReason, @now)`
+      `INSERT INTO hedge_proposals (user_id, side, session_end, ticker, xstock_ticker, usd_amount, shares, live_price, ref_close, gap_pct, cost_usd, reason, status, blocked_reason, created_ts, live)
+       VALUES (@userId, @side, @sessionEnd, @ticker, @xstockTicker, @usdAmount, @shares, @livePrice, @refClose, @gapPct, @costUsd, @reason, 'pending', @blockedReason, @now, ${isLiveMode ? 1 : 0})`
     )
     .run({ ...draft, now, userId: currentUserId() });
   return Number(result.lastInsertRowid);
@@ -60,28 +64,28 @@ export function refreshProposal(id: number, draft: ProposalDraft): void {
 }
 
 export function getProposal(id: number): Proposal | undefined {
-  return getDb().prepare(`SELECT ${COLUMNS} FROM hedge_proposals WHERE id = ? AND user_id = ?`).get(id, currentUserId()) as Proposal | undefined;
+  return getDb().prepare(`SELECT ${COLUMNS} FROM hedge_proposals WHERE id = ? AND ${MINE}`).get(id, currentUserId()) as Proposal | undefined;
 }
 
 export function listPendingProposals(): Proposal[] {
-  return getDb().prepare(`SELECT ${COLUMNS} FROM hedge_proposals WHERE user_id = ? AND status = 'pending' ORDER BY id ASC`).all(currentUserId()) as Proposal[];
+  return getDb().prepare(`SELECT ${COLUMNS} FROM hedge_proposals WHERE ${MINE} AND status = 'pending' ORDER BY id ASC`).all(currentUserId()) as Proposal[];
 }
 
 /** Hedges the user has said yes to, waiting for the close. */
 export function listApprovedProposals(): Proposal[] {
-  return getDb().prepare(`SELECT ${COLUMNS} FROM hedge_proposals WHERE user_id = ? AND status = 'approved' ORDER BY id ASC`).all(currentUserId()) as Proposal[];
+  return getDb().prepare(`SELECT ${COLUMNS} FROM hedge_proposals WHERE ${MINE} AND status = 'approved' ORDER BY id ASC`).all(currentUserId()) as Proposal[];
 }
 
 /** Hedges that broke off in a closed session that hasn't ended yet. */
 export function listFailedProposals(now: number): Proposal[] {
-  return getDb().prepare(`SELECT ${COLUMNS} FROM hedge_proposals WHERE user_id = ? AND status = 'failed' AND session_end > ? ORDER BY id ASC`).all(currentUserId(), now) as Proposal[];
+  return getDb().prepare(`SELECT ${COLUMNS} FROM hedge_proposals WHERE ${MINE} AND status = 'failed' AND session_end > ? ORDER BY id ASC`).all(currentUserId(), now) as Proposal[];
 }
 
 /** The latest proposal for a holding in this closed session, ignoring withdrawn ones. */
 export function findSessionProposal(xstockTicker: string, sessionEnd: number): Proposal | undefined {
   return getDb()
     .prepare(
-      `SELECT ${COLUMNS} FROM hedge_proposals WHERE user_id = ? AND side = 'open' AND xstock_ticker = ? AND session_end = ? AND status != 'withdrawn' ORDER BY id DESC LIMIT 1`
+      `SELECT ${COLUMNS} FROM hedge_proposals WHERE ${MINE} AND side = 'open' AND xstock_ticker = ? AND session_end = ? AND status != 'withdrawn' ORDER BY id DESC LIMIT 1`
     )
     .get(currentUserId(), xstockTicker, sessionEnd) as Proposal | undefined;
 }
@@ -90,24 +94,29 @@ export function findSessionProposal(xstockTicker: string, sessionEnd: number): P
 export function moveProposal(id: number, from: ProposalStatus, to: ProposalStatus, now: number, decidedBy: "user" | "auto" | null = null): boolean {
   return (
     getDb()
-      .prepare(`UPDATE hedge_proposals SET status = ?, decided_by = COALESCE(?, decided_by), decided_ts = ? WHERE id = ? AND user_id = ? AND status = ?`)
+      .prepare(`UPDATE hedge_proposals SET status = ?, decided_by = COALESCE(?, decided_by), decided_ts = ? WHERE id = ? AND ${MINE} AND status = ?`)
       .run(to, decidedBy, now, id, currentUserId(), from).changes === 1
   );
 }
 
+/** Adds what the user has to know before saying yes, so that their next yes covers it. */
+export function addReason(id: number, more: string): void {
+  getDb().prepare(`UPDATE hedge_proposals SET reason = reason || ' ' || ? WHERE id = ? AND ${MINE}`).run(more, id, currentUserId());
+}
+
 export function setBlockedReason(id: number, reason: string | null): void {
-  getDb().prepare(`UPDATE hedge_proposals SET blocked_reason = ? WHERE id = ? AND user_id = ?`).run(reason, id, currentUserId());
+  getDb().prepare(`UPDATE hedge_proposals SET blocked_reason = ? WHERE id = ? AND ${MINE}`).run(reason, id, currentUserId());
 }
 
 /** When the market reopens after the latest session protection acted in for this holding. */
 export function lastSessionEnd(xstockTicker: string): number | null {
   const row = getDb()
-    .prepare(`SELECT MAX(session_end) AS ts FROM hedge_proposals WHERE user_id = ? AND side = 'open' AND xstock_ticker = ? AND status IN ('executing', 'executed', 'failed')`)
+    .prepare(`SELECT MAX(session_end) AS ts FROM hedge_proposals WHERE ${MINE} AND side = 'open' AND xstock_ticker = ? AND status IN ('executing', 'executed', 'failed')`)
     .get(currentUserId(), xstockTicker) as { ts: number | null };
   return row.ts;
 }
 
 /** A proposal caught mid-hedge by a crash. It may have gone through, so it is never retried. */
 export function closeInterruptedProposals(now: number): number {
-  return getDb().prepare(`UPDATE hedge_proposals SET status = 'failed', blocked_reason = 'Afterbell stopped in the middle of this hedge.', decided_ts = ? WHERE user_id = ? AND status = 'executing'`).run(now, currentUserId()).changes;
+  return getDb().prepare(`UPDATE hedge_proposals SET status = 'failed', blocked_reason = 'Afterbell stopped in the middle of this hedge.', decided_ts = ? WHERE ${MINE} AND status = 'executing'`).run(now, currentUserId()).changes;
 }

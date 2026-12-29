@@ -23,6 +23,8 @@ describe("the market calendar", () => {
     await app.settle();
     world.prices.QQQX = 480;
     await app.setClock(ny("2026-12-24 14:00"));
+    // The question says by then that the price has moved a lot.
+    await app.settle();
     const asked = await proposal();
     await app.post("/api/proposals/approve", { id: asked.id });
 
