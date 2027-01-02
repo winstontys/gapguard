@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2027-01-01T03:03:22.211Z",
+  "generatedAt": "2027-01-02T02:51:12.280Z",
   "source": {
     "closes": "Yahoo Finance daily bars, via the app's own referenceClose module",
     "livePrices": "fetched client-side from Jupiter Price API v3"
@@ -26,7 +26,8 @@
     "2027-01-25",
     "2027-01-26",
     "2027-01-27",
-    "2027-01-28"
+    "2027-01-28",
+    "2027-01-29"
   ],
   "tickers": [
     {
